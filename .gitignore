@@ -26,7 +26,7 @@ frontend/.vite/
 
 # === Large Research PDFs & Local Datasets ===
 *.pdf
-datasets/
+/datasets/
 datasets_raw/
 data/raw/
 data/processed/
