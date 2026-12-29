@@ -115,7 +115,7 @@ class ModelManifest(BaseModel):
 
     def verify_checksums(self, models_dir: Path) -> None:
         """Verify all declared model files exist under ``models_dir`` and match SHA-256."""
-        base_dir = Path(models_dir)
+        resolved_base = Path(models_dir).resolve()
         artifacts: list[tuple[str, ModelArtifactSpec]] = [
             ("detector", self.detector),
             ("wire_seg", self.wire_seg),
@@ -125,12 +125,22 @@ class ModelManifest(BaseModel):
             artifacts.append(("port_head", self.port_head))
 
         for slot, spec in artifacts:
-            artifact_path = base_dir / spec.filename
-            if not artifact_path.is_file():
+            rel_path = Path(spec.filename)
+            if rel_path.is_absolute():
                 raise ModelIntegrityError(
-                    f"Model artifact '{slot}' is missing at {artifact_path}."
+                    f"Model artifact '{slot}' filename must be relative to models_dir, "
+                    f"got {spec.filename!r}."
                 )
-            actual = compute_sha256(artifact_path)
+            resolved_artifact = (resolved_base / rel_path).resolve()
+            if not resolved_artifact.is_relative_to(resolved_base):
+                raise ModelIntegrityError(
+                    f"Model artifact '{slot}' escapes models_dir: {spec.filename!r}."
+                )
+            if not resolved_artifact.is_file():
+                raise ModelIntegrityError(
+                    f"Model artifact '{slot}' is missing at {resolved_artifact}."
+                )
+            actual = compute_sha256(resolved_artifact)
             if actual != spec.sha256:
                 raise ModelIntegrityError(
                     f"Model artifact '{slot}' ({spec.filename}) checksum mismatch: "

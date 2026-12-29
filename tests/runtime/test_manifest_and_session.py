@@ -201,3 +201,80 @@ def test_example_manifest_is_valid_schema():
     assert manifest.wire_seg.task == "wire_seg"
     assert manifest.ocr.task == "ocr"
 
+
+def test_manifest_rejects_path_traversal_and_absolute_filename_but_allows_subdirs(
+    tmp_path: Path,
+):
+    bundle_dir = tmp_path / "bundle"
+    mpath = _write_dummy_bundle(bundle_dir)
+
+    outside_file = tmp_path / "outside.onnx"
+    outside_file.write_bytes(b"secret-outside-bytes")
+    outside_sha = compute_sha256(outside_file)
+
+    manifest = ModelManifest.from_yaml(mpath)
+
+    # Reject "../" traversal escaping models_dir
+    traversal_manifest = manifest.model_copy(
+        update={
+            "wire_seg": manifest.wire_seg.model_copy(
+                update={"filename": "../outside.onnx", "sha256": outside_sha}
+            )
+        }
+    )
+    with pytest.raises(ModelIntegrityError, match="escapes"):
+        traversal_manifest.verify_checksums(bundle_dir)
+
+    # Reject absolute filename path
+    abs_manifest = manifest.model_copy(
+        update={
+            "wire_seg": manifest.wire_seg.model_copy(
+                update={"filename": str(outside_file), "sha256": outside_sha}
+            )
+        }
+    )
+    with pytest.raises(ModelIntegrityError, match="relative"):
+        abs_manifest.verify_checksums(bundle_dir)
+
+    # Allow subdirectory relative paths inside models_dir
+    subdir_file = bundle_dir / "nested" / "wire.onnx"
+    subdir_file.parent.mkdir(parents=True, exist_ok=True)
+    subdir_file.write_bytes(b"nested-wire-bytes")
+    subdir_manifest = manifest.model_copy(
+        update={
+            "wire_seg": manifest.wire_seg.model_copy(
+                update={
+                    "filename": "nested/wire.onnx",
+                    "sha256": compute_sha256(subdir_file),
+                }
+            )
+        }
+    )
+    subdir_manifest.verify_checksums(bundle_dir)
+
+
+def test_create_onnx_session_cuda_fails_loudly_on_silent_cpu_fallback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    import onnxruntime as ort
+
+    model_path = _write_tiny_identity_onnx(tmp_path / "tiny.onnx")
+
+    class _FakeCpuOnlySession:
+        def get_providers(self) -> list[str]:
+            return ["CPUExecutionProvider"]
+
+    monkeypatch.setattr(
+        ort,
+        "get_available_providers",
+        lambda: ["CUDAExecutionProvider", "CPUExecutionProvider"],
+    )
+    monkeypatch.setattr(
+        ort,
+        "InferenceSession",
+        lambda *args, **kwargs: _FakeCpuOnlySession(),
+    )
+
+    with pytest.raises(RuntimeError, match="CUDAExecutionProvider"):
+        create_onnx_session(model_path, device="cuda")
+

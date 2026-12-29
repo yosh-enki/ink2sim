@@ -123,4 +123,8 @@ def create_onnx_session(
             raise
 
     active_providers = list(session.get_providers())
+    if device == "cuda" and "CUDAExecutionProvider" not in active_providers:
+        raise RuntimeError(
+            f"Requested CUDAExecutionProvider, but session initialized with {active_providers}."
+        )
     return session, active_providers
