@@ -6,6 +6,7 @@ from typing import Literal
 
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
+from starlette.concurrency import run_in_threadpool
 
 from ink2sim.api.schemas import HealthResponse, ParseAndSimulateResponse, SimulateRequest
 from ink2sim.domain.analysis import (
@@ -39,17 +40,15 @@ def _resolve_orchestrator(
     crossing_mode: Literal["180deg", "twopass", "off"] | None,
     assoc_mode: AssocMode | None,
 ) -> PipelineOrchestrator:
-    if pipeline_mode == "dl_hybrid" and (
-        orchestrator is None or orchestrator.config.mode != "dl_hybrid"
-    ):
-        raise HTTPException(
-            status_code=503,
-            detail=(
-                "The 'dl_hybrid' pipeline requires Milestone 2 ONNX detector/OCR weights, "
-                "which are not installed yet."
-            ),
-        )
     if orchestrator is None:
+        if pipeline_mode == "dl_hybrid":
+            raise HTTPException(
+                status_code=503,
+                detail=(
+                    "The 'dl_hybrid' pipeline requires Milestone 2 ONNX detector/OCR weights, "
+                    "which are not installed yet."
+                ),
+            )
         raise HTTPException(
             status_code=503,
             detail=(
@@ -57,7 +56,23 @@ def _resolve_orchestrator(
                 "weights are not installed yet. Submit CircuitIR JSON to POST /api/v1/simulate."
             ),
         )
-    return orchestrator.with_overrides(crossing_mode=crossing_mode, assoc_mode=assoc_mode)
+    if pipeline_mode != orchestrator.config.mode:
+        suffix = (
+            " Milestone 2 ONNX detector/OCR weights are not installed for 'dl_hybrid'."
+            if pipeline_mode == "dl_hybrid"
+            else ""
+        )
+        raise HTTPException(
+            status_code=503,
+            detail=(
+                f"Requested pipeline mode '{pipeline_mode}' does not match configured "
+                f"server mode '{orchestrator.config.mode}'.{suffix}"
+            ),
+        )
+    try:
+        return orchestrator.with_overrides(crossing_mode=crossing_mode, assoc_mode=assoc_mode)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 def create_app(
@@ -123,7 +138,8 @@ def create_app(
         if not image_bytes:
             raise HTTPException(status_code=400, detail="Uploaded image file is empty.")
         try:
-            return active_orch.parse(
+            return await run_in_threadpool(
+                active_orch.parse,
                 image_bytes,
                 include_xray=include_xray,
                 analysis_mode=analysis_mode,
@@ -162,7 +178,8 @@ def create_app(
             pts_per_decade=pts_per_decade,
         )
         try:
-            parse_res, sim_res = active_orch.parse_and_simulate(
+            parse_res, sim_res = await run_in_threadpool(
+                active_orch.parse_and_simulate,
                 image_bytes,
                 analysis=analysis_mode,
                 ac_config=ac_cfg,

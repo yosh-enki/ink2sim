@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import io
 import math
+import threading
 
+import httpx
 from fastapi.testclient import TestClient
 from PIL import Image
 from training.synthetic.generator import (
@@ -23,6 +26,7 @@ from ink2sim.domain.ir import (
     SchematicPlacement,
 )
 from ink2sim.domain.registry import ComponentType
+from ink2sim.pipeline.config import PipelineConfig
 from ink2sim.pipeline.orchestrator import PipelineOrchestrator
 
 
@@ -229,3 +233,105 @@ def test_parse_returns_503_when_models_missing_or_dl_hybrid_requested():
     )
     assert r2.status_code == 503
     assert "ONNX" in r2.json()["detail"]
+
+
+def test_parse_rejects_ip_baseline_against_dl_hybrid_orchestrator():
+    sample = SyntheticRlcGenerator(seed=42).generate_sample("dc_divider", degraded=False)
+    png = _png_bytes(sample.image_rgb)
+    dl_orch = PipelineOrchestrator.from_ip_baseline(
+        detector=OracleDetectorAdapter(sample.detections),
+        ocr=OracleOcrAdapter(sample.texts),
+        config=PipelineConfig(mode="dl_hybrid", wire_mode="unet"),
+    )
+    client = TestClient(create_app(orchestrator=dl_orch))
+
+    mismatch = client.post(
+        "/api/v1/parse",
+        files={"file": ("circuit.png", png, "image/png")},
+        data={"pipeline_mode": "ip_baseline"},
+    )
+    assert mismatch.status_code == 503
+    detail = mismatch.json()["detail"]
+    assert "ip_baseline" in detail
+    assert "dl_hybrid" in detail
+
+
+def test_parse_and_parse_and_simulate_offload_to_threadpool():
+    sample = SyntheticRlcGenerator(seed=42).generate_sample("dc_divider", degraded=False)
+    png = _png_bytes(sample.image_rgb)
+    base_orch = PipelineOrchestrator.from_ip_baseline(
+        detector=OracleDetectorAdapter(sample.detections),
+        ocr=OracleOcrAdapter(sample.texts),
+    )
+
+    observed_threads: list[int] = []
+    orig_parse = base_orch.parse
+    orig_parse_and_sim = base_orch.parse_and_simulate
+
+    def _wrapped_parse(*args, **kwargs):
+        observed_threads.append(threading.get_ident())
+        return orig_parse(*args, **kwargs)
+
+    def _wrapped_parse_and_sim(*args, **kwargs):
+        observed_threads.append(threading.get_ident())
+        return orig_parse_and_sim(*args, **kwargs)
+
+    base_orch.parse = _wrapped_parse  # type: ignore[method-assign]
+    base_orch.parse_and_simulate = _wrapped_parse_and_sim  # type: ignore[method-assign]
+
+    asgi_app = create_app(orchestrator=base_orch)
+
+    async def _exercise() -> tuple[int, int, int]:
+        loop_thread = threading.get_ident()
+        transport = httpx.ASGITransport(app=asgi_app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            r_parse = await client.post(
+                "/api/v1/parse",
+                files={"file": ("circuit.png", png, "image/png")},
+                data={"pipeline_mode": "ip_baseline"},
+            )
+            r_combo = await client.post(
+                "/api/v1/parse-and-simulate",
+                files={"file": ("circuit.png", png, "image/png")},
+                data={"pipeline_mode": "ip_baseline", "analysis_mode": "op"},
+            )
+        return loop_thread, r_parse.status_code, r_combo.status_code
+
+    loop_tid, parse_status, combo_status = asyncio.run(_exercise())
+    assert parse_status == 200
+    assert combo_status == 200
+    assert len(observed_threads) >= 2
+    assert all(tid != loop_tid for tid in observed_threads)
+
+
+def test_parse_returns_400_when_overriding_custom_adapter():
+    class _CustomTopology:
+        def build(self, image_size, wire_mask, detections):
+            raise NotImplementedError
+
+    sample = SyntheticRlcGenerator(seed=42).generate_sample("dc_divider", degraded=False)
+    png = _png_bytes(sample.image_rgb)
+    base = PipelineOrchestrator.from_ip_baseline(
+        detector=OracleDetectorAdapter(sample.detections),
+        ocr=OracleOcrAdapter(sample.texts),
+    )
+    custom = PipelineOrchestrator(
+        preprocessor=base.preprocessor,
+        detector=base.detector,
+        wire_segmenter=base.wire_segmenter,
+        topology_builder=_CustomTopology(),
+        ocr=base.ocr,
+        associator=base.associator,
+        refiner=base.refiner,
+        erc_validator=base.erc_validator,
+        simulator=base.simulator,
+        config=base.config,
+    )
+    client = TestClient(create_app(orchestrator=custom))
+    resp = client.post(
+        "/api/v1/parse",
+        files={"file": ("circuit.png", png, "image/png")},
+        data={"pipeline_mode": "ip_baseline", "crossing_mode": "twopass"},
+    )
+    assert resp.status_code == 400
+    assert "_CustomTopology" in resp.json()["detail"]

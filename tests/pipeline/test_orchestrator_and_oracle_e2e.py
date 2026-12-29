@@ -205,3 +205,79 @@ def test_parse_and_simulate_passes_analysis_mode_into_erc():
     )
     assert parse_res.erc_report.passed == sim_res.erc_report.passed
     assert sim_res.converged is True
+
+
+def test_with_overrides_preserves_concrete_adapter_kwargs():
+    base = PipelineOrchestrator.from_ip_baseline(
+        detector=OracleDetectorAdapter([]),
+        ocr=OracleOcrAdapter([]),
+    )
+    topo = WireCcTopologyBuilder(
+        crossing_mode="180deg",
+        snap_radius_px=37.5,
+        bridge_radius_px=19.0,
+    )
+    assoc = HungarianAssociator(mode="hungarian3", scale_alpha=6.5)
+    custom = PipelineOrchestrator(
+        preprocessor=base.preprocessor,
+        detector=base.detector,
+        wire_segmenter=base.wire_segmenter,
+        topology_builder=topo,
+        ocr=base.ocr,
+        associator=assoc,
+        refiner=base.refiner,
+        erc_validator=base.erc_validator,
+        simulator=base.simulator,
+        config=base.config,
+    )
+
+    assert custom.with_overrides() is custom
+    overridden = custom.with_overrides(crossing_mode="twopass", assoc_mode="nearest")
+
+    assert overridden.config.crossing_mode == "twopass"
+    assert overridden.config.assoc_mode == "nearest"
+    assert isinstance(overridden.topology_builder, WireCcTopologyBuilder)
+    assert overridden.topology_builder.crossing_mode == "twopass"
+    assert overridden.topology_builder.snap_radius_px == 37.5
+    assert overridden.topology_builder.bridge_radius_px == 19.0
+    assert isinstance(overridden.associator, HungarianAssociator)
+    assert overridden.associator.mode == "nearest"
+    assert overridden.associator.scale_alpha == 6.5
+
+    # Original orchestrator and adapters remain untouched.
+    assert custom.config.crossing_mode == "180deg"
+    assert custom.config.assoc_mode == "hungarian3"
+    assert custom.topology_builder.crossing_mode == "180deg"
+    assert custom.associator.mode == "hungarian3"
+
+
+def test_with_overrides_refuses_silent_replacement_of_custom_adapters():
+    class _CustomTopology:
+        def build(self, image_size, wire_mask, detections):
+            raise NotImplementedError
+
+    class _CustomAssociator:
+        def associate(self, components, texts):
+            raise NotImplementedError
+
+    base = PipelineOrchestrator.from_ip_baseline(
+        detector=OracleDetectorAdapter([]),
+        ocr=OracleOcrAdapter([]),
+    )
+    custom = PipelineOrchestrator(
+        preprocessor=base.preprocessor,
+        detector=base.detector,
+        wire_segmenter=base.wire_segmenter,
+        topology_builder=_CustomTopology(),
+        ocr=base.ocr,
+        associator=_CustomAssociator(),
+        refiner=base.refiner,
+        erc_validator=base.erc_validator,
+        simulator=base.simulator,
+        config=base.config,
+    )
+
+    with pytest.raises(ValueError, match="_CustomTopology"):
+        custom.with_overrides(crossing_mode="twopass")
+    with pytest.raises(ValueError, match="_CustomAssociator"):
+        custom.with_overrides(assoc_mode="nearest")

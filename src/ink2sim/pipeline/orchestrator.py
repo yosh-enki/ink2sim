@@ -174,10 +174,27 @@ class PipelineOrchestrator:
         associator = self.associator
 
         if crossing_mode is not None and crossing_mode != self.config.crossing_mode:
-            topology_builder = WireCcTopologyBuilder(crossing_mode=crossing_mode)
+            if not isinstance(self.topology_builder, WireCcTopologyBuilder):
+                raise ValueError(
+                    "Cannot override crossing_mode on custom TopologyBuilderPort "
+                    f"'{type(self.topology_builder).__name__}'."
+                )
+            topology_builder = WireCcTopologyBuilder(
+                crossing_mode=crossing_mode,
+                snap_radius_px=self.topology_builder.snap_radius_px,
+                bridge_radius_px=self.topology_builder.bridge_radius_px,
+            )
             updates["crossing_mode"] = crossing_mode
         if assoc_mode is not None and assoc_mode != self.config.assoc_mode:
-            associator = HungarianAssociator(mode=assoc_mode)
+            if not isinstance(self.associator, HungarianAssociator):
+                raise ValueError(
+                    "Cannot override assoc_mode on custom AssociatorPort "
+                    f"'{type(self.associator).__name__}'."
+                )
+            associator = HungarianAssociator(
+                mode=assoc_mode,
+                scale_alpha=self.associator.scale_alpha,
+            )
             updates["assoc_mode"] = assoc_mode
 
         if not updates:
