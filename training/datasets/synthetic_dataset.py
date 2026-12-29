@@ -54,6 +54,24 @@ def _validate_count(name: str, value: int) -> None:
         raise ValueError(f"{name} must be a non-negative integer, got {value!r}.")
 
 
+def _augmentation_preserves_annotations(
+    raw_detections: list[RawDetection],
+    raw_texts: list[TextDetection],
+    aug_detections: list[RawDetection],
+    aug_texts: list[TextDetection],
+) -> bool:
+    if len(aug_detections) != len(raw_detections) or len(aug_texts) != len(raw_texts):
+        return False
+    for raw_det, aug_det in zip(raw_detections, aug_detections, strict=True):
+        if aug_det.type != raw_det.type:
+            return False
+        raw_vis = sum(1 for _, _, v in raw_det.keypoints if v > 0)
+        aug_vis = sum(1 for _, _, v in aug_det.keypoints if v > 0)
+        if aug_vis != raw_vis:
+            return False
+    return True
+
+
 def _update_ir_sketch_geometry(
     gt_ir: CircuitIR,
     detections: list[RawDetection],
@@ -139,21 +157,22 @@ def build_template_disjoint_synthetic(
 
             if should_degrade:
                 aug = None
-                for _attempt in range(3):
+                for _attempt in range(5):
                     cand = augmenter.apply(
                         raw.image_rgb,
                         wire_mask=raw.wire_mask,
                         detections=raw.detections,
                         texts=raw.texts,
                     )
-                    if len([d for d in cand.detections if d.type not in _STRUCTURAL_TYPES]) == len(
-                        raw.ground_truth_ir.components
+                    if _augmentation_preserves_annotations(
+                        raw.detections, raw.texts, cand.detections, cand.texts
                     ):
                         aug = cand
                         break
                 if aug is None or aug.wire_mask is None:
                     raise RuntimeError(
-                        f"Camera degradation clipped a component out of frame for {template_name}."
+                        "Camera degradation clipped detections, texts, or visible keypoints "
+                        f"out of frame for {template_name}."
                     )
                 image_rgb = aug.image_rgb
                 wire_mask = aug.wire_mask

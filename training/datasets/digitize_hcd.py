@@ -142,6 +142,12 @@ def _load_heatmap_chw(raw_dir: Path, spec: Any, extra_dirs: Sequence[Path] = ())
     if arr_f.ndim == 2:
         return arr_f[None, :, :]
     if arr_f.ndim == 3:
+        rgb_part = arr_f[:, :, :3] if arr_f.shape[2] >= 3 else arr_f
+        if rgb_part.shape[2] >= 2 and all(
+            np.array_equal(rgb_part[:, :, 0], rgb_part[:, :, ch])
+            for ch in range(1, rgb_part.shape[2])
+        ):
+            return np.transpose(rgb_part[:, :, :1], (2, 0, 1))
         return np.transpose(arr_f, (2, 0, 1))
     raise ValueError(f"Expected 2D or 3D heatmap image in {hm_path}, got shape {arr_f.shape!r}.")
 
@@ -243,8 +249,8 @@ def _decode_port_heatmap(
         ]
 
     if comp_type in _POLARIZED_TWO_PIN:
-        if n_ch < 2:
-            # Never fabricate polarity order from a single unpolarized heatmap channel.
+        if n_ch < 2 or np.array_equal(heatmap_chw[0], heatmap_chw[1]):
+            # Never fabricate polarity order from a single or duplicated heatmap channel.
             return [(0.0, 0.0, 0), (0.0, 0.0, 0)]
         return [
             _to_kp(_extract_top_k_peaks(heatmap_chw[ch], 1, min_distance=1, min_val=min_val)[0])
@@ -415,6 +421,30 @@ def _parse_records_from_csv(raw_dir: Path, csv_path: Path) -> list[dict[str, Any
                 ann["heatmap_path"] = hm_ref
             rec["annotations"].append(ann)
 
+    def _norm_ref(ref: str) -> str:
+        return Path(ref).as_posix().lstrip("./")
+
+    by_norm: dict[str, str] = {_norm_ref(k): k for k in grouped}
+    by_name: dict[str, list[str]] = defaultdict(list)
+    by_stem: dict[str, list[str]] = defaultdict(list)
+    for key in grouped:
+        p = Path(key)
+        by_name[p.name].append(key)
+        by_stem[p.stem].append(key)
+
+    def _resolve_grouped_key(img_ref: str) -> str | None:
+        norm = _norm_ref(img_ref)
+        if norm in by_norm:
+            return by_norm[norm]
+        p = Path(img_ref)
+        name_hits = by_name.get(p.name, [])
+        if len(name_hits) == 1:
+            return name_hits[0]
+        stem_hits = by_stem.get(p.stem, [])
+        if len(stem_hits) == 1:
+            return stem_hits[0]
+        return None
+
     for ocr_name in ("ocr.csv", "texts.csv"):
         ocr_path = raw_dir / ocr_name
         if not ocr_path.is_file():
@@ -422,16 +452,17 @@ def _parse_records_from_csv(raw_dir: Path, csv_path: Path) -> list[dict[str, Any
         with ocr_path.open("r", encoding="utf-8", newline="") as fh:
             for row in csv.DictReader(fh):
                 img_ref = (row.get("image") or row.get("filename") or "").strip()
-                if img_ref not in grouped:
+                matched_key = _resolve_grouped_key(img_ref) if img_ref else None
+                if matched_key is None:
                     continue
-                rec = grouped[img_ref]
+                rec = grouped[matched_key]
                 texts_list = rec.setdefault("texts", [])
                 text_str = (row.get("text") or row.get("label") or "").strip()
                 if not text_str:
                     continue
                 if row.get("polygon"):
                     texts_list.append({"text": text_str, "polygon": json.loads(row["polygon"])})
-                elif all(row.get(k) for k in ("xmin", "ymin", "xmax", "ymax")):
+                elif all(row.get(k) not in (None, "") for k in ("xmin", "ymin", "xmax", "ymax")):
                     texts_list.append(
                         {
                             "text": text_str,

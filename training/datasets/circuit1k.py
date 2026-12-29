@@ -275,15 +275,20 @@ def _parse_dc_netlist_ir(netlist_path: Path, image_size: tuple[int, int]) -> Cir
 
     for raw_line in netlist_path.read_text(encoding="utf-8").splitlines():
         line = raw_line.strip()
-        if not line or line.startswith("*") or line.startswith(";") or line.startswith("."):
+        if not line or line.startswith("*") or line.startswith(";"):
+            continue
+        if line.startswith("."):
+            directive = line.split()[0].lower()
+            if directive in {".subckt", ".model"}:
+                return None
             continue
         tokens = line.split()
         if len(tokens) < 4:
-            continue
+            return None
         refdes = tokens[0]
         comp_type = _SPICE_PREFIX_TO_TYPE.get(refdes[0].upper())
         if comp_type is None:
-            continue
+            return None
 
         raw_n1, raw_n2 = tokens[1], tokens[2]
         n1 = "0" if raw_n1.lower() in {"0", "gnd"} else raw_n1

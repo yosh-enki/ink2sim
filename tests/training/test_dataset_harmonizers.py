@@ -576,3 +576,151 @@ def test_training_datasets_has_no_torch_imports() -> None:
         assert "import torch" not in src, f"{py_file} must not import torch"
         assert "from torch" not in src, f"{py_file} must not import torch"
         assert "import ultralytics" not in src, f"{py_file} must not import ultralytics"
+
+
+def test_digitize_hcd_rgb_encoded_grayscale_heatmap_is_collapsed_to_single_channel(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "dhcd_rgb_gray"
+    images_dir = root / "images"
+    hm_dir = root / "heatmaps"
+    hm_dir.mkdir(parents=True, exist_ok=True)
+
+    width, height = 640, 480
+    _write_rgb(images_dir / "vol_001_01.png", width=width, height=height)
+
+    res_bbox = (200.0, 150.0, 300.0, 200.0)
+    res_ports = [(200.0, 175.0), (300.0, 175.0)]
+    gray = np.zeros((320, 320), dtype=np.float32)
+    for gx, gy in res_ports:
+        px, py = _img_to_crop_px(gx, gy, res_bbox)
+        gray = np.maximum(gray, _gaussian_2d(320, 320, px, py))
+    gray_u8 = np.clip(gray * 255.0, 0, 255).astype(np.uint8)
+    rgb_gray = np.stack([gray_u8, gray_u8, gray_u8], axis=-1)
+    Image.fromarray(rgb_gray, mode="RGB").save(hm_dir / "gray_rgb.png")
+
+    records = [
+        {
+            "image": "images/vol_001_01.png",
+            "volunteer_id": "1",
+            "annotations": [
+                {
+                    "label": "resistor",
+                    "bbox": list(res_bbox),
+                    "heatmap_path": "heatmaps/gray_rgb.png",
+                },
+                {
+                    "label": "dc voltage source",
+                    "bbox": list(res_bbox),
+                    "heatmap_path": "heatmaps/gray_rgb.png",
+                },
+            ],
+        }
+    ]
+    (root / "annotations.json").write_text(
+        json.dumps({"samples": records}, indent=2), encoding="utf-8"
+    )
+
+    samples = harmonize_digitize_hcd(root, seed=42)
+    assert len(samples) == 1
+    by_type = {d.type: d for d in samples[0].detections}
+
+    # Resistor must treat RGB-encoded grayscale PNG as 1-channel -> 2 separated peaks.
+    res_kpts = by_type[ComponentType.RESISTOR].keypoints
+    assert len(res_kpts) == 2
+    assert all(vis == 2 for _, _, vis in res_kpts)
+    assert np.hypot(res_kpts[0][0] - res_kpts[1][0], res_kpts[0][1] - res_kpts[1][1]) >= 20.0
+
+    # VDC must refuse polarity fabrication on collapsed 1-channel heatmap (all vis=0).
+    vdc_kpts = by_type[ComponentType.VDC].keypoints
+    assert vdc_kpts == [(0.0, 0.0, 0), (0.0, 0.0, 0)]
+
+
+def test_digitize_hcd_csv_ocr_join_handles_prefix_mismatch(tmp_path: Path) -> None:
+    root = tmp_path / "dhcd_csv"
+    images_dir = root / "images"
+    _write_rgb(images_dir / "vol_001_01.png", width=640, height=480)
+
+    with (root / "annotations.csv").open("w", encoding="utf-8", newline="") as fh:
+        writer = csv.writer(fh)
+        writer.writerow(["image", "volunteer_id", "label", "xmin", "ymin", "xmax", "ymax"])
+        writer.writerow(["images/vol_001_01.png", "1", "resistor", 100, 100, 200, 150])
+
+    with (root / "ocr.csv").open("w", encoding="utf-8", newline="") as fh:
+        writer = csv.writer(fh)
+        writer.writerow(["image", "text", "xmin", "ymin", "xmax", "ymax"])
+        writer.writerow(["vol_001_01.png", "4.7kΩ", 110, 60, 180, 90])
+
+    samples = harmonize_digitize_hcd(root, seed=42)
+    assert len(samples) == 1
+    assert samples[0].has_texts is True
+    assert [t.raw_text for t in samples[0].texts] == ["4.7kΩ"]
+
+
+def test_circuit1k_refuses_netlist_with_unsupported_element(tmp_path: Path) -> None:
+    c1k_dir = _build_circuit1k_fixture(tmp_path / "circuit1k_unsupported")
+    # Replace ckt_001 with a diode line and ckt_002 with a .model directive.
+    (c1k_dir / "netlists" / "ckt_001.cir").write_text(
+        "* Unsupported diode\n"
+        "V1 in 0 5V\n"
+        "R1 in out 10k\n"
+        "D1 out 0 1N4148\n"
+        ".op\n"
+        ".end\n",
+        encoding="utf-8",
+    )
+    (c1k_dir / "netlists" / "ckt_002.cir").write_text(
+        "* Unsupported model directive\n"
+        ".model DMOD D(IS=1e-14)\n"
+        "V1 in 0 5V\n"
+        "R1 in 0 10k\n"
+        ".end\n",
+        encoding="utf-8",
+    )
+
+    samples = harmonize_circuit1k(c1k_dir, seed=42)
+    by_id = {s.sample_id: s for s in samples}
+    assert by_id["c1k_ckt_001"].ground_truth_ir is None
+    assert by_id["c1k_ckt_002"].ground_truth_ir is None
+    assert by_id["c1k_ckt_003"].ground_truth_ir is not None
+
+
+def test_synthetic_degraded_preserves_all_detections_texts_and_visible_keypoints(
+    tmp_path: Path,
+) -> None:
+    clean = build_template_disjoint_synthetic(
+        tmp_path / "clean",
+        n_train=4,
+        n_val=2,
+        n_test=2,
+        seed=42,
+        degraded_ratio=0.0,
+    )
+    degraded = build_template_disjoint_synthetic(
+        tmp_path / "degraded",
+        n_train=4,
+        n_val=2,
+        n_test=2,
+        seed=42,
+        degraded_ratio=1.0,
+    )
+    assert len(clean) == len(degraded) == 8
+    for c_sample, d_sample in zip(clean, degraded, strict=True):
+        assert d_sample.template_id == c_sample.template_id
+        assert len(d_sample.detections) == len(c_sample.detections)
+        assert len(d_sample.texts) == len(c_sample.texts)
+        for c_det, d_det in zip(c_sample.detections, d_sample.detections, strict=True):
+            assert d_det.type == c_det.type
+            c_vis = sum(1 for _, _, v in c_det.keypoints if v > 0)
+            d_vis = sum(1 for _, _, v in d_det.keypoints if v > 0)
+            assert d_vis == c_vis
+        assert d_sample.ground_truth_ir is not None and c_sample.ground_truth_ir is not None
+        for c_comp, d_comp in zip(
+            c_sample.ground_truth_ir.components,
+            d_sample.ground_truth_ir.components,
+            strict=True,
+        ):
+            assert c_comp.sketch_geometry is not None and d_comp.sketch_geometry is not None
+            assert len(d_comp.sketch_geometry.port_coords) == len(
+                c_comp.sketch_geometry.port_coords
+            )
