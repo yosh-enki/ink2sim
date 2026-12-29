@@ -1,0 +1,71 @@
+# === Python / Virtualenvs / Tool Caches ===
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+*.egg-info/
+dist/
+build/
+.coverage
+htmlcov/
+
+# === Frontend / Node ===
+node_modules/
+frontend/dist/
+frontend/.vite/
+.next/
+
+# === Environment & Secrets ===
+.env
+.env.*
+!.env.example
+
+# === Large Research PDFs & Local Datasets ===
+*.pdf
+datasets/
+datasets_raw/
+data/raw/
+data/processed/
+research/full-text-paper/
+research/literature-review-docs/
+
+# === Model Weights, Checkpoints & Training Runs ===
+*.pt
+*.pth
+*.ckpt
+*.onnx
+*.onnx.data
+*.safetensors
+*.engine
+*.tflite
+*.bin
+weights/
+checkpoints/
+runs/
+mlruns/
+wandb/
+
+# === Temporary SPICE Simulation Outputs ===
+*.raw
+*.cir
+*.net
+*.log
+tmp/
+
+# === AI Agent Instructions, Plans & Internal Docs ===
+AGENTS.md
+AGENT.md
+GEMINI.md
+CLAUDE.md
+.superpowers/
+.agent/
+.claude/
+docs/superpowers/
+docs/plans/
+PLAN.md
+*-plan.md
+*_plan.md
