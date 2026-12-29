@@ -156,6 +156,38 @@ def _point_in_box(x: float, y: float, box: BBox, margin: float = 0.0) -> bool:
     return bx1 <= x <= bx2 and by1 <= y <= by2
 
 
+def _segment_intersects_box(
+    p1: tuple[float, float], p2: tuple[float, float], box: BBox
+) -> bool:
+    """Return True if closed segment ``p1-p2`` intersects axis-aligned ``box`` (Liang-Barsky)."""
+    bx1 = min(box[0], box[2])
+    by1 = min(box[1], box[3])
+    bx2 = max(box[0], box[2])
+    by2 = max(box[1], box[3])
+    x1, y1 = p1
+    x2, y2 = p2
+    dx = x2 - x1
+    dy = y2 - y1
+    t0, t1 = 0.0, 1.0
+    for p, q in ((-dx, x1 - bx1), (dx, bx2 - x1), (-dy, y1 - by1), (dy, by2 - y1)):
+        if p == 0.0:
+            if q < 0.0:
+                return False
+        else:
+            r = q / p
+            if p < 0.0:
+                if r > t1:
+                    return False
+                if r > t0:
+                    t0 = r
+            else:
+                if r < t0:
+                    return False
+                if r < t1:
+                    t1 = r
+    return t0 <= t1
+
+
 def _refdes_prefix(comp_type: ComponentType) -> str:
     spice_prefix = REGISTRY[comp_type].spice_prefix
     if spice_prefix is not None:
@@ -581,6 +613,7 @@ def _heal_inter_cc_bridges(
     cc_skel: np.ndarray,
     nbrs: np.ndarray,
     cc_labels: np.ndarray,
+    component_boxes: list[BBox],
     crossover_boxes: list[BBox],
     skip_crossover_filter: bool,
     bridge_radius_px: float,
@@ -593,6 +626,8 @@ def _heal_inter_cc_bridges(
     ep_yx = np.argwhere(cc_skel & (nbrs == 1))
     if len(ep_yx) < 2:
         return []
+
+    blocked_boxes = component_boxes + ([] if skip_crossover_filter else crossover_boxes)
 
     endpoints: list[_SkeletonEndpoint] = []
     for ey_raw, ex_raw in ep_yx:
@@ -641,6 +676,10 @@ def _heal_inter_cc_bridges(
             and dot_j > _BRIDGE_ENDPOINT_COS_THRESHOLD
             and dot_opp > _BRIDGE_OPPOSING_TANGENT_COS_THRESHOLD
         ):
+            p1 = (float(ei.x), float(ei.y))
+            p2 = (float(ej.x), float(ej.y))
+            if any(_segment_intersects_box(p1, p2, box) for box in blocked_boxes):
+                continue
             candidates.append((dist, i, j))
 
     candidates.sort(key=lambda item: (item[0], item[1], item[2]))
@@ -865,9 +904,13 @@ class WireCcTopologyBuilder:
         suppressed = _suppress_occlusions(binary_mask, component_dets, text_dets)
 
         # 2. Unmarked degree->=4 skeleton branch cluster detection (Review Focus #5).
-        implicit_crossover_boxes, diagnostics = _detect_unmarked_crossings(
-            suppressed, junction_boxes, explicit_crossover_boxes
-        )
+        # Skipped in "off" mode so ablation never emits misleading crossover warnings or overlays.
+        if self.crossing_mode != "off":
+            implicit_crossover_boxes, diagnostics = _detect_unmarked_crossings(
+                suppressed, junction_boxes, explicit_crossover_boxes
+            )
+        else:
+            implicit_crossover_boxes, diagnostics = [], []
         all_crossover_boxes = explicit_crossover_boxes + implicit_crossover_boxes
 
         # 3. Crossover clearing & CCL resolution ("180deg", "twopass", or "off").
@@ -901,10 +944,12 @@ class WireCcTopologyBuilder:
         cc_nbrs = _neighbor_count(cc_skel) if np.any(cc_skel) else np.zeros(
             cc_mask.shape, dtype=np.uint8
         )
+        component_boxes = [det.bbox for det in component_dets]
         healed_bridges = _heal_inter_cc_bridges(
             cc_skel=cc_skel,
             nbrs=cc_nbrs,
             cc_labels=cc_labels,
+            component_boxes=component_boxes,
             crossover_boxes=all_crossover_boxes,
             skip_crossover_filter=(self.crossing_mode == "off"),
             bridge_radius_px=self.bridge_radius_px,

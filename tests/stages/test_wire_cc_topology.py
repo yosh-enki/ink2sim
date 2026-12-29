@@ -407,3 +407,102 @@ def test_component_keypoint_visibility_preserves_pin_slot_alignment():
     assert ir.components[0].pins[1].slot == "p1"
     assert ir.components[0].pins[1].net_id == "N1"
 
+
+def test_bridge_healing_does_not_short_across_compact_2pin_component():
+    # Compact 30px-wide resistor/capacitor with lead stubs extending through the port-preserved
+    # circles leaves an ~18px gap — well under default bridge_radius_px=28.0.
+    m = np.zeros((300, 300), dtype=np.uint8)
+    m[148:152, 60:142] = 1  # left wire + stub inside box
+    m[148:152, 158:240] = 1  # right stub + wire
+    dets = [
+        RawDetection(
+            ComponentType.CAPACITOR, (135, 135, 165, 165), 0.99, [(135, 150, 2), (165, 150, 2)]
+        ),
+    ]
+    ir, _ = WireCcTopologyBuilder(crossing_mode="180deg", bridge_radius_px=28.0).build(
+        (300, 300), _mask_result(m), dets
+    )
+    p0_net = ir.components[0].pins[0].net_id
+    p1_net = ir.components[0].pins[1].net_id
+    assert p0_net is not None and p1_net is not None
+    assert p0_net != p1_net
+
+
+def test_bridge_healing_does_not_short_across_compact_unsupported_symbol():
+    # Continuous horizontal wire spanned by a 30px UNSUPPORTED_SYMBOL: 10% inset clears 24px,
+    # well under default bridge_radius_px=28.0, yet bridge healing must refuse to bridge it.
+    m = np.zeros((300, 300), dtype=np.uint8)
+    m[148:152, 80:220] = 1
+    dets = [
+        RawDetection(
+            ComponentType.RESISTOR, (40, 135, 82, 165), 0.99, [(40, 150, 2), (82, 150, 2)]
+        ),
+        RawDetection(ComponentType.UNSUPPORTED_SYMBOL, (135, 135, 165, 165), 0.95, []),
+        RawDetection(
+            ComponentType.RESISTOR, (218, 135, 260, 165), 0.99, [(218, 150, 2), (260, 150, 2)]
+        ),
+    ]
+    ir, _ = WireCcTopologyBuilder(crossing_mode="180deg", bridge_radius_px=28.0).build(
+        (300, 300), _mask_result(m), dets
+    )
+    left_net = ir.components[0].pins[1].net_id
+    right_net = ir.components[2].pins[0].net_id
+    assert left_net is not None and right_net is not None
+    assert left_net != right_net
+
+
+def test_unmarked_degree4_in_off_mode_merges_without_warning_or_overlay():
+    wm, dets = _make_crossing_scene(with_junction_dot=False, with_crossover_box=False)
+    ir, xray = WireCcTopologyBuilder(crossing_mode="off").build((400, 400), wm, dets)
+    nets = {
+        ir.components[0].pins[1].net_id,
+        ir.components[1].pins[0].net_id,
+        ir.components[2].pins[1].net_id,
+        ir.components[3].pins[0].net_id,
+    }
+    assert len(nets) == 1
+    assert not any(d.code == "AMBIGUOUS_CROSSING" for d in ir.diagnostics)
+    # No orange implicit crossover rectangle (255, 165, 0) should be drawn on topology_graph.
+    orange_mask = (
+        (xray["topology_graph"][:, :, 0] == 255)
+        & (xray["topology_graph"][:, :, 1] == 165)
+        & (xray["topology_graph"][:, :, 2] == 0)
+    )
+    assert not np.any(orange_mask)
+
+
+def test_bridge_healing_segment_guard_blocks_small_crossover_box():
+    # A small 10px-wide crossover box on a horizontal wire with no vertical wire; even if the
+    # skeleton endpoint pulls back 6px from the cleared box (outside the 5px endpoint margin),
+    # the segment-box intersection guard prevents bridge healing across the crossover box.
+    from ink2sim.stages.topology.wire_cc_builder import _heal_inter_cc_bridges, _UnionFind
+
+    m = np.zeros((100, 100), dtype=np.uint8)
+    m[50, 20:38] = 1
+    m[50, 62:80] = 1
+    skel = m.astype(bool)
+    nbrs = np.zeros_like(m)
+    nbrs[50, 20:38] = 2
+    nbrs[50, 62:80] = 2
+    nbrs[50, 20] = 1
+    nbrs[50, 37] = 1
+    nbrs[50, 62] = 1
+    nbrs[50, 79] = 1
+    cc_labels = np.zeros_like(m, dtype=np.int32)
+    cc_labels[50, 20:38] = 1
+    cc_labels[50, 62:80] = 2
+    uf = _UnionFind(3)
+    healed = _heal_inter_cc_bridges(
+        cc_skel=skel,
+        nbrs=nbrs,
+        cc_labels=cc_labels,
+        component_boxes=[],
+        crossover_boxes=[(45.0, 45.0, 55.0, 55.0)],
+        skip_crossover_filter=False,
+        bridge_radius_px=28.0,
+        uf=uf,
+    )
+    assert healed == []
+    assert uf.find(1) != uf.find(2)
+
+
