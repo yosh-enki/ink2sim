@@ -1,0 +1,50 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "ink2sim"
+version = "0.1.0"
+description = "Self-hosted hand-drawn electrical circuit to SPICE simulation engine"
+license = "AGPL-3.0-only"
+requires-python = ">=3.11,<3.13"
+dependencies = [
+    "pydantic>=2.7",
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.30",
+    "python-multipart>=0.0.9",
+    "typer>=0.12",
+    "opencv-python-headless>=4.10",
+    "numpy>=1.26,<3",
+    "scipy>=1.13",
+    "networkx>=3.3",
+    "scikit-image>=0.24",
+    "scikit-learn>=1.5",
+    "pyyaml>=6.0",
+    "pillow>=10.4",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.3",
+    "httpx>=0.27",
+    "ruff>=0.6",
+]
+
+[project.scripts]
+ink2sim = "ink2sim.cli.main:app"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/ink2sim"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+src = ["src", "training", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP"]

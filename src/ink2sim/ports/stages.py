@@ -1,0 +1,133 @@
+"""Typing Protocols and stage DTOs decoupling perception, ERC, and simulation adapters."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Protocol, runtime_checkable
+
+import numpy as np
+
+from ink2sim.domain.analysis import AcSweepConfig, AnalysisMode, SimulationResult
+from ink2sim.domain.ir import CircuitIR, ErcReport, TextDetection
+from ink2sim.domain.registry import ComponentType
+
+
+@dataclass
+class RawDetection:
+    """Single detector prediction in normalized image coordinates."""
+
+    type: ComponentType
+    bbox: tuple[float, float, float, float]
+    confidence: float = 1.0
+    keypoints: list[tuple[float, float, int]] = field(default_factory=list)
+
+
+@dataclass
+class NormalizedImage:
+    """EXIF-oriented, aspect-preserving normalized image tensors."""
+
+    rgb_u8: np.ndarray
+    gray_u8: np.ndarray
+    original_size: tuple[int, int]
+    scale_factor: float
+    exif_applied: bool
+
+
+@dataclass
+class WireMaskResult:
+    """Binary wire segmentation mask, skeleton, and optional IP/DL X-Ray steps."""
+
+    binary_mask: np.ndarray
+    skeleton: np.ndarray
+    xray_steps: dict[str, np.ndarray] = field(default_factory=dict)
+
+
+@dataclass
+class OcrResult:
+    """Recognized text strings produced from detected text regions."""
+
+    texts: list[TextDetection]
+
+
+@runtime_checkable
+class PreprocessorPort(Protocol):
+    """Normalizes raw image bytes, paths, or arrays into contiguous RGB/Gray tensors."""
+
+    def normalize(self, image_input: bytes | Path | np.ndarray) -> NormalizedImage: ...
+
+
+@runtime_checkable
+class WireSegmenterPort(Protocol):
+    """Extracts binary wire strokes and skeleton from a normalized image."""
+
+    def extract_wires(self, image: NormalizedImage) -> WireMaskResult: ...
+
+
+@runtime_checkable
+class DetectorPort(Protocol):
+    """Detects circuit symbols, text regions, junctions, crossovers, and optional ports."""
+
+    def detect(self, image: NormalizedImage) -> list[RawDetection]: ...
+
+
+@runtime_checkable
+class TopologyBuilderPort(Protocol):
+    """Builds an initial CircuitIR graph from wire masks and detections."""
+
+    def build(
+        self,
+        image: NormalizedImage,
+        wire_mask: WireMaskResult,
+        detections: list[RawDetection],
+    ) -> CircuitIR: ...
+
+
+@runtime_checkable
+class OcrPort(Protocol):
+    """Recognizes text labels inside detected text crops."""
+
+    def recognize(
+        self,
+        image: NormalizedImage,
+        text_detections: list[RawDetection],
+    ) -> OcrResult: ...
+
+
+@runtime_checkable
+class AssociatorPort(Protocol):
+    """Parses engineering values and binds OCR detections to CircuitIR components."""
+
+    def associate(self, circuit_ir: CircuitIR, ocr_result: OcrResult) -> CircuitIR: ...
+
+
+@runtime_checkable
+class RefinerPort(Protocol):
+    """Optional post-association refinement stage (e.g., future local VLM gatekeeper)."""
+
+    def refine(self, circuit_ir: CircuitIR) -> CircuitIR: ...
+
+
+@runtime_checkable
+class ErcValidatorPort(Protocol):
+    """Canonicalizes a CircuitIR and runs Static Physics ERC checks."""
+
+    def validate(
+        self,
+        circuit_ir: CircuitIR,
+        analysis_mode: AnalysisMode = AnalysisMode.OP,
+        bleed_floating_ac: bool = False,
+    ) -> tuple[CircuitIR, ErcReport]: ...
+
+
+@runtime_checkable
+class SimulatorPort(Protocol):
+    """Executes ERC validation and real SPICE simulation for a CircuitIR."""
+
+    def simulate(
+        self,
+        circuit_ir: CircuitIR,
+        analysis_mode: AnalysisMode = AnalysisMode.OP,
+        ac_config: AcSweepConfig | None = None,
+        bleed_floating_ac: bool = False,
+    ) -> SimulationResult: ...
