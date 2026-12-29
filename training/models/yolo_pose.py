@@ -196,6 +196,18 @@ def export_yolo_pose_onnx(
 
     export_wrapper = YOLO(str(weights_file))
     head_check = export_wrapper.model.model[-1]
+    head_nc = int(getattr(head_check, "nc", -1))
+    raw_kpt_shape = getattr(head_check, "kpt_shape", None)
+    head_kpt_shape = list(raw_kpt_shape) if isinstance(raw_kpt_shape, (list, tuple)) else []
+    if head_nc != len(_EXPECTED_CLASS_NAMES):
+        raise ValueError(
+            f"Checkpoint {weights_file} has nc={head_nc}, expected {len(_EXPECTED_CLASS_NAMES)}."
+        )
+    if head_kpt_shape != _EXPECTED_KPT_SHAPE:
+        raise ValueError(
+            f"Checkpoint {weights_file} has kpt_shape={head_kpt_shape}, "
+            f"expected {_EXPECTED_KPT_SHAPE}."
+        )
     if end2end and getattr(head_check, "one2one_cv2", None) is None:
         raise RuntimeError(
             f"Checkpoint {weights_file} lacks one2one_cv2 branch required for end2end=True export."

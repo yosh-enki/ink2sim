@@ -212,21 +212,86 @@ class OcrCropsDataset(Dataset[tuple[torch.Tensor, torch.Tensor, str]]):
         )
 
 
-def _sample_causal_mask(seq_len: int, device: torch.device, permute: bool) -> torch.Tensor:
-    """Build an additive ``(T, T)`` float attention mask (``0.0`` attend, ``-inf`` block)."""
+def sample_permuted_ar_mask(
+    seq_len: int,
+    device: torch.device,
+    *,
+    permute: bool = True,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Build a ``(T, T + 1)`` two-stream PARSeq mask and its permutation ranks.
+
+    Context columns are ``[<bos>, target_0, ..., target_{T-1}]``. Query slot ``i``
+    may always attend to ``<bos>`` (column ``0``) and may attend to target column
+    ``j + 1`` strictly iff ``ranks[j] < ranks[i]`` — never to ``j == i`` or any
+    later-ranked target token.
+    """
     order = (
         torch.randperm(seq_len, device=device) if permute else torch.arange(seq_len, device=device)
     )
     ranks = torch.argsort(order)
-    # Slot i may attend only to slots j with rank[j] <= rank[i] (shifted input avoids target leak).
-    allow = ranks.unsqueeze(0) <= ranks.unsqueeze(1)
-    mask = torch.full((seq_len, seq_len), float("-inf"), dtype=torch.float32, device=device)
+    # Strict < prevents self-leakage (j == i) and future-token leakage in permuted order.
+    allow_targets = ranks.unsqueeze(0) < ranks.unsqueeze(1)  # [T, T]: (i, j)
+    allow_bos = torch.ones((seq_len, 1), dtype=torch.bool, device=device)
+    allow = torch.cat([allow_bos, allow_targets], dim=1)  # [T, T + 1]
+    mask = torch.full((seq_len, seq_len + 1), float("-inf"), dtype=torch.float32, device=device)
     mask.masked_fill_(allow, 0.0)
-    return mask
+    return mask, ranks
+
+
+class _ParseqTwoStreamLayer(nn.Module):
+    """Single PARSeq decoder layer shared by two-stream AR training and static inference."""
+
+    def __init__(self, embed_dim: int, num_heads: int, dropout: float) -> None:
+        super().__init__()
+        self.norm_sa = nn.LayerNorm(embed_dim)
+        self.self_attn = nn.MultiheadAttention(
+            embed_dim=embed_dim,
+            num_heads=num_heads,
+            dropout=dropout,
+            batch_first=True,
+        )
+        self.norm_ca = nn.LayerNorm(embed_dim)
+        self.cross_attn = nn.MultiheadAttention(
+            embed_dim=embed_dim,
+            num_heads=num_heads,
+            dropout=dropout,
+            batch_first=True,
+        )
+        self.norm_ffn = nn.LayerNorm(embed_dim)
+        self.ffn = nn.Sequential(
+            nn.Linear(embed_dim, embed_dim * 4),
+            nn.GELU(),
+            nn.Dropout(dropout),
+            nn.Linear(embed_dim * 4, embed_dim),
+        )
+        self.dropout = nn.Dropout(dropout)
+
+    def forward(
+        self,
+        queries: torch.Tensor,
+        context: torch.Tensor,
+        memory: torch.Tensor,
+        attn_mask: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        q_norm = self.norm_sa(queries)
+        c_norm = self.norm_sa(context)
+        mask = (
+            attn_mask.to(dtype=q_norm.dtype)
+            if (attn_mask is not None and attn_mask.is_floating_point())
+            else attn_mask
+        )
+        sa_out = self.self_attn(
+            q_norm, c_norm, c_norm, attn_mask=mask, need_weights=False
+        )[0]
+        queries = queries + self.dropout(sa_out)
+        ca_q = self.norm_ca(queries)
+        ca_out = self.cross_attn(ca_q, memory, memory, need_weights=False)[0]
+        queries = queries + self.dropout(ca_out)
+        return queries + self.dropout(self.ffn(self.norm_ffn(queries)))
 
 
 class ParseqEngineeringModel(nn.Module):
-    """ViT patch encoder + Transformer decoder with static single-pass ONNX inference."""
+    """ViT patch encoder + two-stream PARSeq decoder with static single-pass ONNX inference."""
 
     def __init__(
         self,
@@ -237,6 +302,7 @@ class ParseqEngineeringModel(nn.Module):
         img_width: int = DEFAULT_IMG_WIDTH,
         max_len: int = DEFAULT_MAX_LEN,
         vocab_size: int = VOCAB_SIZE,
+        bos_id: int | None = None,
         decoder_layers: int = 2,
         num_heads: int = 6,
         dropout: float = 0.1,
@@ -247,6 +313,9 @@ class ParseqEngineeringModel(nn.Module):
         self.img_width = int(img_width)
         self.max_len = int(max_len)
         self.vocab_size = int(vocab_size)
+        self.bos_id = int(self.vocab_size - 2 if bos_id is None else bos_id)
+        if not (0 <= self.bos_id < self.vocab_size):
+            raise ValueError(f"bos_id={self.bos_id} out of range [0, {self.vocab_size - 1}].")
         self.decoder_layers = int(decoder_layers)
         self.num_heads = int(num_heads)
         self.dropout_p = float(dropout)
@@ -267,19 +336,16 @@ class ParseqEngineeringModel(nn.Module):
         self.num_prefix_tokens = int(getattr(self.encoder, "num_prefix_tokens", 1))
         self.token_embed = nn.Embedding(self.vocab_size, embed_dim)
         self.pos_queries = nn.Parameter(torch.empty(1, self.max_len, embed_dim))
+        self.bos_pos = nn.Parameter(torch.empty(1, 1, embed_dim))
         nn.init.trunc_normal_(self.pos_queries, std=0.02)
+        nn.init.trunc_normal_(self.bos_pos, std=0.02)
         self.token_dropout = nn.Dropout(self.dropout_p)
+        self.register_buffer("_bos_token", torch.tensor([[self.bos_id]], dtype=torch.long))
 
-        decoder_layer = nn.TransformerDecoderLayer(
-            d_model=embed_dim,
-            nhead=self.num_heads,
-            dim_feedforward=embed_dim * 4,
-            dropout=self.dropout_p,
-            activation="gelu",
-            batch_first=True,
-            norm_first=True,
+        self.decoder = nn.ModuleList(
+            _ParseqTwoStreamLayer(embed_dim=embed_dim, num_heads=self.num_heads, dropout=dropout)
+            for _ in range(self.decoder_layers)
         )
-        self.decoder = nn.TransformerDecoder(decoder_layer, num_layers=self.decoder_layers)
         self.norm = nn.LayerNorm(embed_dim)
         self.head = nn.Linear(embed_dim, self.vocab_size)
 
@@ -293,14 +359,34 @@ class ParseqEngineeringModel(nn.Module):
         tgt_tokens: torch.Tensor | None = None,
         tgt_mask: torch.Tensor | None = None,
     ) -> torch.Tensor:
+        bsz = images.shape[0]
         memory = self.encode(images)
-        queries = self.pos_queries.expand(images.shape[0], -1, -1)
+        queries = self.pos_queries.expand(bsz, -1, -1)
+        bos_ctx = self.token_embed(self._bos_token.expand(bsz, 1)) + self.bos_pos
+
         if tgt_tokens is not None:
-            queries = queries + self.token_dropout(self.token_embed(tgt_tokens))
-            hidden = self.decoder(queries, memory, tgt_mask=tgt_mask)
+            if tgt_tokens.shape != (bsz, self.max_len):
+                raise ValueError(
+                    f"Expected tgt_tokens shape {(bsz, self.max_len)}, "
+                    f"got {tuple(tgt_tokens.shape)}."
+                )
+            if tgt_mask is None or tuple(tgt_mask.shape) != (self.max_len, self.max_len + 1):
+                raise ValueError(
+                    f"Two-stream AR forward requires tgt_mask of shape "
+                    f"{(self.max_len, self.max_len + 1)}."
+                )
+            # Context stays strictly unmixed across layers so no target token can leak via <bos>.
+            tgt_ctx = self.token_dropout(self.token_embed(tgt_tokens) + queries)
+            context = torch.cat([bos_ctx, tgt_ctx], dim=1)
+            attn_mask: torch.Tensor | None = tgt_mask
         else:
-            # Static parallel decoding path used for deterministic ONNX export and inference.
-            hidden = self.decoder(queries, memory)
+            # Static parallel path: every query attends solely to <bos> and visual memory.
+            context = bos_ctx
+            attn_mask = None
+
+        hidden = queries
+        for layer in self.decoder:
+            hidden = layer(hidden, context, memory, attn_mask=attn_mask)
         return self.head(self.norm(hidden))
 
 
@@ -396,6 +482,7 @@ def train_parseq_ocr(cfg: ParseqTrainConfig) -> Path:
         img_width=cfg.img_width,
         max_len=cfg.max_len,
         vocab_size=vocab_size,
+        bos_id=bos_id,
         decoder_layers=cfg.decoder_layers,
         num_heads=cfg.num_heads,
         dropout=cfg.dropout,
@@ -421,17 +508,13 @@ def train_parseq_ocr(cfg: ParseqTrainConfig) -> Path:
         for images, targets, _raw_texts in train_loader:
             images = images.to(device, non_blocking=use_amp)
             targets = targets.to(device, non_blocking=use_amp)
-            bsz, seq_len = targets.shape
-
-            # Right-shift targets with leading <bos> so slot i never sees target[i].
-            bos_col = torch.full((bsz, 1), bos_id, dtype=torch.long, device=device)
-            tgt_in = torch.cat([bos_col, targets[:, :-1]], dim=1)
-            tgt_mask = _sample_causal_mask(seq_len, device=device, permute=True)
+            seq_len = targets.shape[1]
+            tgt_mask, _ranks = sample_permuted_ar_mask(seq_len, device=device, permute=True)
 
             optimizer.zero_grad(set_to_none=True)
             with torch.amp.autocast("cuda", enabled=use_amp):
                 logits_ctx_free = model(images)
-                logits_ar = model(images, tgt_tokens=tgt_in, tgt_mask=tgt_mask)
+                logits_ar = model(images, tgt_tokens=targets, tgt_mask=tgt_mask)
                 loss_cf = criterion(logits_ctx_free.reshape(-1, vocab_size), targets.reshape(-1))
                 loss_ar = criterion(logits_ar.reshape(-1, vocab_size), targets.reshape(-1))
                 loss = 0.5 * loss_cf + 0.5 * loss_ar
@@ -460,6 +543,7 @@ def train_parseq_ocr(cfg: ParseqTrainConfig) -> Path:
                     "img_width": cfg.img_width,
                     "max_len": cfg.max_len,
                     "vocab_size": vocab_size,
+                    "bos_id": bos_id,
                     "decoder_layers": cfg.decoder_layers,
                     "num_heads": cfg.num_heads,
                     "dropout": cfg.dropout,
@@ -510,6 +594,7 @@ def export_parseq_onnx(
         img_width=int(ckpt.get("img_width", DEFAULT_IMG_WIDTH)),
         max_len=int(ckpt.get("max_len", DEFAULT_MAX_LEN)),
         vocab_size=int(ckpt.get("vocab_size", VOCAB_SIZE)),
+        bos_id=int(ckpt["bos_id"]) if "bos_id" in ckpt else None,
         decoder_layers=int(ckpt.get("decoder_layers", 2)),
         num_heads=int(ckpt.get("num_heads", 6)),
         dropout=float(ckpt.get("dropout", 0.1)),
@@ -570,5 +655,6 @@ __all__ = [
     "encode_text",
     "export_parseq_onnx",
     "preprocess_ocr_crop",
+    "sample_permuted_ar_mask",
     "train_parseq_ocr",
 ]

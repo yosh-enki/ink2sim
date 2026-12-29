@@ -181,8 +181,12 @@ class PortCropDataset(Dataset[tuple[torch.Tensor, torch.Tensor, torch.Tensor]]):
             for ch, kp in enumerate(rec.get("keypoints", [])[: self.num_ports]):
                 kx, ky, vis = float(kp[0]), float(kp[1]), int(kp[2])
                 if vis > 0:
+                    # Shift by -0.5 to align with CropPortHeadRefiner's (px + 0.5) / hm_w decoding.
                     heatmaps[ch] = _render_gaussian(
-                        self.heatmap_size, kx * scale, ky * scale, sigma=self.sigma
+                        self.heatmap_size,
+                        kx * scale - 0.5,
+                        ky * scale - 0.5,
+                        sigma=self.sigma,
                     )
                     mask[ch] = 1.0
 

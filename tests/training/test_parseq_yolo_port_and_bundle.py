@@ -545,3 +545,126 @@ def test_build_model_manifest_produces_verified_orchestrator_bundle(tmp_path: Pa
     assert "detect" in parse_res.timings_ms
     assert "wire" in parse_res.timings_ms
     assert "ocr" in parse_res.timings_ms
+
+
+def test_parseq_two_stream_permuted_ar_has_no_target_leakage() -> None:
+    torch = pytest.importorskip("torch")
+    pytest.importorskip("timm")
+
+    from training.models.parseq_ocr import ParseqEngineeringModel, sample_permuted_ar_mask
+
+    seq_len = 8
+    torch.manual_seed(0)
+    for _ in range(20):
+        mask, ranks = sample_permuted_ar_mask(seq_len, torch.device("cpu"), permute=True)
+        assert tuple(mask.shape) == (seq_len, seq_len + 1)
+        assert torch.all(mask[:, 0] == 0.0)
+        for i in range(seq_len):
+            for j in range(seq_len):
+                val = float(mask[i, j + 1].item())
+                if int(ranks[j].item()) < int(ranks[i].item()):
+                    assert val == 0.0
+                else:
+                    assert val == float("-inf")
+
+    model = ParseqEngineeringModel(
+        pretrained_encoder=False,
+        max_len=seq_len,
+        decoder_layers=2,
+        num_heads=6,
+        dropout=0.0,
+    ).eval()
+    images = torch.randn(2, 3, 32, 128, dtype=torch.float32)
+    targets = torch.tensor(
+        [
+            [1, 2, 3, 4, 5, 6, 7, 0],
+            [8, 9, 10, 11, 12, 13, 14, 0],
+        ],
+        dtype=torch.long,
+    )
+    torch.manual_seed(7)
+    mask, ranks = sample_permuted_ar_mask(seq_len, torch.device("cpu"), permute=True)
+
+    with torch.no_grad():
+        base_logits = model(images, tgt_tokens=targets, tgt_mask=mask)
+        saw_causal_effect = False
+        for k in range(seq_len):
+            mutated = targets.clone()
+            mutated[:, k] = (mutated[:, k] + 17) % model.vocab_size
+            mut_logits = model(images, tgt_tokens=mutated, tgt_mask=mask)
+            for i in range(seq_len):
+                diff = float((mut_logits[:, i] - base_logits[:, i]).abs().max().item())
+                if int(ranks[k].item()) >= int(ranks[i].item()):
+                    assert diff == 0.0, (
+                        f"Target leakage detected: mutating k={k} (rank={int(ranks[k])}) "
+                        f"altered i={i} (rank={int(ranks[i])}) by {diff}."
+                    )
+                elif diff > 0.0:
+                    saw_causal_effect = True
+        assert saw_causal_effect, "Earlier-ranked context tokens never influenced AR logits."
+
+
+def test_port_crop_dataset_keypoint_fallback_has_no_half_pixel_bias(tmp_path: Path) -> None:
+    pytest.importorskip("torch")
+    from training.models.port_heatmap import PortCropDataset
+
+    crop_size = 320
+    hm_size = 80
+    stride = crop_size / float(hm_size)  # 4.0 px per heatmap bin
+
+    img_path = tmp_path / "images" / "train" / "kp.png"
+    img_path.parent.mkdir(parents=True, exist_ok=True)
+    Image.fromarray(np.full((crop_size, crop_size, 3), 245, dtype=np.uint8), mode="RGB").save(
+        img_path
+    )
+    keypoints = [
+        [62.0, 146.0, 2],  # exact bin centers: (15.0, 36.0)
+        [254.0, 146.0, 2],  # exact bin centers: (63.0, 36.0)
+        [63.0, 145.0, 2],  # off-center interior point
+        [0.0, 0.0, 0],  # masked inactive port
+    ]
+    (tmp_path / "manifest.json").write_text(
+        json.dumps(
+            {
+                "schema_version": "1.0",
+                "splits": {
+                    "train": [{"image": "images/train/kp.png", "keypoints": keypoints}],
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    ds = PortCropDataset(tmp_path, split="train", crop_size=crop_size, heatmap_size=hm_size)
+    _img, heatmaps, active_mask = ds[0]
+    assert active_mask.tolist() == [1.0, 1.0, 1.0, 0.0]
+
+    for ch in range(3):
+        hm = heatmaps[ch].numpy()
+        py, px = np.unravel_index(int(np.argmax(hm)), hm.shape)
+        dec_x = (px + 0.5) / hm_size * crop_size
+        dec_y = (py + 0.5) / hm_size * crop_size
+        assert abs(dec_x - keypoints[ch][0]) <= 0.5 * stride
+        assert abs(dec_y - keypoints[ch][1]) <= 0.5 * stride
+
+
+def test_export_yolo_pose_onnx_rejects_wrong_nc_or_kpt_shape(tmp_path: Path) -> None:
+    pytest.importorskip("torch")
+    ultralytics = pytest.importorskip("ultralytics")
+    from training.models.yolo_pose import export_yolo_pose_onnx
+
+    # Default yolo26n-pose.yaml carries nc=80 and kpt_shape=[17, 3].
+    wrong_nc_wrapper = ultralytics.YOLO("yolo26n-pose.yaml")
+    wrong_nc_pt = tmp_path / "wrong_nc.pt"
+    wrong_nc_wrapper.save(str(wrong_nc_pt))
+    with pytest.raises(ValueError, match="nc=80"):
+        export_yolo_pose_onnx(wrong_nc_pt, tmp_path / "out_nc.onnx", imgsz=128)
+
+    # Matching nc=12 but mismatched kpt_shape=[17, 3].
+    wrong_kpt_wrapper = ultralytics.YOLO("yolo26n-pose.yaml")
+    wrong_kpt_wrapper.model.model[-1].nc = 12
+    wrong_kpt_pt = tmp_path / "wrong_kpt.pt"
+    wrong_kpt_wrapper.save(str(wrong_kpt_pt))
+    with pytest.raises(ValueError, match="kpt_shape="):
+        export_yolo_pose_onnx(wrong_kpt_pt, tmp_path / "out_kpt.onnx", imgsz=128)
+
