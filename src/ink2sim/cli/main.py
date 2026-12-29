@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Annotated
 
@@ -11,7 +12,7 @@ from pydantic import ValidationError
 
 from ink2sim.domain.analysis import AcSweepConfig, AnalysisMode
 from ink2sim.domain.ir import CircuitIR
-from ink2sim.pipeline.config import PipelineConfig
+from ink2sim.pipeline.config import PipelineConfig, PipelineMode
 from ink2sim.stages.spice.ngspice_runner import NgspiceRunner
 
 app = typer.Typer(
@@ -159,38 +160,83 @@ def run(
 
 @app.command(name="eval")
 def evaluate(
-    manifest_json: Annotated[Path, typer.Argument(help="Path to dataset manifest.json.")],
+    manifest_json: Annotated[
+        Path | None, typer.Argument(help="Path to dataset manifest.json.")
+    ] = None,
+    dataset: Annotated[
+        Path | None, typer.Option("--dataset", help="Path to dataset manifest.json.")
+    ] = None,
     config: Annotated[
         Path | None, typer.Option("--config", help="Optional YAML pipeline config preset.")
     ] = None,
+    mode: Annotated[
+        str | None, typer.Option("--mode", help="Pipeline mode override: ip_baseline or dl_hybrid.")
+    ] = None,
+    oracle: Annotated[
+        bool,
+        typer.Option(
+            "--oracle/--no-oracle",
+            help="Use ground-truth detections/OCR from the manifest for downstream evaluation.",
+        ),
+    ] = False,
+    report: Annotated[
+        Path | None, typer.Option("--report", help="Optional evaluation report JSON path.")
+    ] = None,
     out: Annotated[
-        Path | None, typer.Option("--out", help="Optional evaluation report JSON path.")
+        Path | None, typer.Option("--out", help="Optional evaluation report JSON path (alias).")
     ] = None,
 ) -> None:
-    """Run the 5-level evaluation harness (wired to FiveLevelEvalRunner in Task 10)."""
-    del out
-    if not manifest_json.exists():
-        typer.echo(f"Manifest file not found: {manifest_json}", err=True)
+    """Run the partial-GT 5-level non-nested evaluation harness on a manifest."""
+    if manifest_json is not None and dataset is not None and manifest_json != dataset:
+        typer.echo("Pass either positional manifest_json or --dataset, not both.", err=True)
         raise typer.Exit(code=2)
+    manifest_path = dataset or manifest_json
+    if manifest_path is None:
+        typer.echo("Missing dataset manifest path (provide manifest_json or --dataset).", err=True)
+        raise typer.Exit(code=2)
+    if not manifest_path.exists():
+        typer.echo(f"Manifest file not found: {manifest_path}", err=True)
+        raise typer.Exit(code=2)
+
+    if report is not None and out is not None and report != out:
+        typer.echo("Pass either --report or --out, not both.", err=True)
+        raise typer.Exit(code=2)
+    report_path = report or out
+
+    cfg = PipelineConfig()
     if config is not None:
         try:
-            PipelineConfig.from_yaml(config)
+            cfg = PipelineConfig.from_yaml(config)
         except (OSError, ValueError, ValidationError) as exc:
             typer.echo(f"Invalid config '{config}': {exc}", err=True)
             raise typer.Exit(code=2) from exc
+    if mode is not None:
+        valid_modes: tuple[PipelineMode, ...] = ("ip_baseline", "dl_hybrid")
+        if mode not in valid_modes:
+            typer.echo(
+                f"Invalid --mode '{mode}'; expected one of {', '.join(valid_modes)}.",
+                err=True,
+            )
+            raise typer.Exit(code=2)
+        cfg = cfg.model_copy(update={"mode": mode})
+
     try:
         from training.eval.runner import FiveLevelEvalRunner  # type: ignore[import-not-found]
     except ImportError:
         typer.echo(
-            "Evaluation harness (training.eval.runner.FiveLevelEvalRunner) is not installed yet.",
+            "Evaluation harness (training.eval.runner.FiveLevelEvalRunner) is not importable "
+            "from the current Python path.",
             err=True,
         )
         raise typer.Exit(code=1) from None
-    typer.echo(
-        f"Found {FiveLevelEvalRunner.__name__}; CLI invocation will be wired in Task 10.",
-        err=True,
-    )
-    raise typer.Exit(code=1)
+
+    eval_runner = FiveLevelEvalRunner(use_oracle_perception=oracle, config=cfg)
+    try:
+        result = eval_runner.evaluate_manifest(manifest_path)
+    except RuntimeError as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(code=1) from exc
+    _write_or_echo(json.dumps(result, indent=2), report_path)
 
 
 @app.command()
