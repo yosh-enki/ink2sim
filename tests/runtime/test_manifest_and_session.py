@@ -278,3 +278,38 @@ def test_create_onnx_session_cuda_fails_loudly_on_silent_cpu_fallback(
     with pytest.raises(RuntimeError, match="CUDAExecutionProvider"):
         create_onnx_session(model_path, device="cuda")
 
+
+def test_create_onnx_session_preloads_dlls_only_for_cuda(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    import onnxruntime as ort
+
+    model_path = _write_tiny_identity_onnx(tmp_path / "tiny.onnx")
+    calls: list[str] = []
+
+    class _FakeCudaSession:
+        def get_providers(self) -> list[str]:
+            return ["CUDAExecutionProvider", "CPUExecutionProvider"]
+
+    monkeypatch.setattr(ort, "preload_dlls", lambda: calls.append("preload"))
+    monkeypatch.setattr(
+        ort,
+        "get_available_providers",
+        lambda: ["CUDAExecutionProvider", "CPUExecutionProvider"],
+    )
+    monkeypatch.setattr(
+        ort,
+        "InferenceSession",
+        lambda *args, **kwargs: _FakeCudaSession(),
+    )
+
+    # CPU mode should skip preload_dlls().
+    create_onnx_session(model_path, device="cpu")
+    assert calls == []
+
+    # CUDA mode should invoke preload_dlls() before creating the session.
+    _, providers = create_onnx_session(model_path, device="cuda")
+    assert calls == ["preload"]
+    assert "CUDAExecutionProvider" in providers
+
+

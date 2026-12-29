@@ -89,6 +89,12 @@ def create_onnx_session(
         device=device, available_providers=ort.get_available_providers()
     )
 
+    if "CUDAExecutionProvider" in providers and hasattr(ort, "preload_dlls"):
+        try:
+            ort.preload_dlls()
+        except Exception as exc:
+            logger.warning("onnxruntime.preload_dlls() raised %s; continuing session init.", exc)
+
     sess_options = ort.SessionOptions()
     sess_options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
     if intra_op_threads is not None:
