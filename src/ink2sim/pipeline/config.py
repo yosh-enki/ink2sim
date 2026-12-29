@@ -27,6 +27,10 @@ class PipelineConfig(BaseModel):
     long_side: int = Field(default=1024, gt=0)
     bleed_floating_ac: bool = False
     ngspice_timeout_s: float = Field(default=10.0, gt=0.0)
+    models_dir: Path | None = None
+    device: Literal["auto", "cuda", "cpu"] = "auto"
+    det_conf_threshold: float = Field(default=0.25, ge=0.0, le=1.0)
+    wire_threshold: float = Field(default=0.5, ge=0.0, le=1.0)
 
     @classmethod
     def from_yaml(cls, path: Path) -> PipelineConfig:

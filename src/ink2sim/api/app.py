@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
+from pathlib import Path
 from typing import Literal
 
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
@@ -16,7 +18,7 @@ from ink2sim.domain.analysis import (
     ParseResult,
     SimulationResult,
 )
-from ink2sim.pipeline.config import AssocMode, PipelineMode
+from ink2sim.pipeline.config import AssocMode, PipelineMode, WireMode
 from ink2sim.pipeline.orchestrator import PipelineOrchestrator, PipelineUnavailableError
 from ink2sim.stages.spice.ngspice_runner import NgspiceRunner
 
@@ -72,6 +74,20 @@ def _resolve_orchestrator(
                 "weights are not installed yet. Submit CircuitIR JSON to POST /api/v1/simulate."
             ),
         )
+    supports_live_switch = (
+        "unet" in orchestrator._alt_wire_segmenters
+        and "ip" in orchestrator._alt_wire_segmenters
+    )
+    if supports_live_switch:
+        target_wire_mode: WireMode = "unet" if pipeline_mode == "dl_hybrid" else "ip"
+        try:
+            return orchestrator.with_overrides(
+                wire_mode=target_wire_mode,
+                crossing_mode=crossing_mode,
+                assoc_mode=assoc_mode,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
     if pipeline_mode != orchestrator.config.mode:
         suffix = (
             " Milestone 2 ONNX detector/OCR weights are not installed for 'dl_hybrid'."
@@ -94,8 +110,18 @@ def _resolve_orchestrator(
 def create_app(
     orchestrator: PipelineOrchestrator | None = None,
     simulator: NgspiceRunner | None = None,
+    models_dir: Path | None = None,
 ) -> FastAPI:
     """Create a FastAPI application with injected orchestrator and ngspice simulator."""
+    if orchestrator is None:
+        env_models_dir = os.environ.get("INK2SIM_MODELS_DIR", "").strip()
+        resolved_models_dir = (
+            Path(models_dir)
+            if models_dir is not None
+            else (Path(env_models_dir) if env_models_dir else None)
+        )
+        if resolved_models_dir is not None:
+            orchestrator = PipelineOrchestrator.from_models_dir(resolved_models_dir)
     sim = simulator or NgspiceRunner()
     api = FastAPI(
         title="ink2sim API",
@@ -118,11 +144,17 @@ def create_app(
         except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
             status = "degraded"
             ngspice_version = f"unavailable: {exc}"
+        onnx_providers = (
+            list(orchestrator.active_providers)
+            if orchestrator is not None and orchestrator.active_providers
+            else _get_onnx_providers()
+        )
         return HealthResponse(
             status=status,
             ngspice_version=ngspice_version,
-            onnx_providers=_get_onnx_providers(),
+            onnx_providers=onnx_providers,
             models_loaded=orchestrator is not None,
+            manifest_version=orchestrator.manifest_version if orchestrator is not None else None,
         )
 
     @api.post("/api/v1/simulate", response_model=SimulationResult)

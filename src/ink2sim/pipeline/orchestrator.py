@@ -20,7 +20,7 @@ from ink2sim.domain.analysis import (
 from ink2sim.domain.ir import CircuitIR, ComponentNode, TextDetection
 from ink2sim.domain.layout import autoroute_manhattan_nets, snap_sketch_to_schematic_grid
 from ink2sim.domain.registry import ComponentType
-from ink2sim.pipeline.config import AssocMode, PipelineConfig
+from ink2sim.pipeline.config import AssocMode, PipelineConfig, WireMode
 from ink2sim.ports.stages import (
     AssociatorPort,
     DetectorPort,
@@ -127,6 +127,9 @@ class PipelineOrchestrator:
         erc_validator: ErcValidatorPort,
         simulator: SimulatorPort,
         config: PipelineConfig | None = None,
+        _alt_wire_segmenters: dict[WireMode, WireSegmenterPort] | None = None,
+        manifest_version: str | None = None,
+        active_providers: list[str] | None = None,
     ) -> None:
         self.preprocessor = preprocessor
         self.detector = detector
@@ -138,6 +141,13 @@ class PipelineOrchestrator:
         self.erc_validator = erc_validator
         self.simulator = simulator
         self.config = config or PipelineConfig()
+        self._alt_wire_segmenters: dict[WireMode, WireSegmenterPort] = (
+            dict(_alt_wire_segmenters) if _alt_wire_segmenters is not None else {}
+        )
+        self.manifest_version: str | None = manifest_version
+        self.active_providers: list[str] = (
+            list(active_providers) if active_providers is not None else []
+        )
 
     @classmethod
     def from_ip_baseline(
@@ -162,16 +172,130 @@ class PipelineOrchestrator:
             config=cfg,
         )
 
+    @classmethod
+    def from_models_dir(
+        cls,
+        models_dir: Path,
+        config: PipelineConfig | None = None,
+    ) -> PipelineOrchestrator:
+        """Build an orchestrator from a SHA-256-verified ONNX model bundle directory.
+
+        Retains a ``ClassicalIpWireExtractor`` alongside ``UnetWireSegmenter`` so
+        ``with_overrides(wire_mode="ip" | "unet")`` toggles live without reloading sessions.
+        """
+        from ink2sim.runtime.manifest import ModelManifest
+        from ink2sim.stages.detect.port_heatmap_head import CropPortHeadRefiner
+        from ink2sim.stages.detect.yolo_pose_detector import YoloPoseDetector
+        from ink2sim.stages.ocr.parseq_ocr import ParseqOcrAdapter
+        from ink2sim.stages.wire.unet_wire_segmenter import UnetWireSegmenter
+
+        resolved_dir = Path(models_dir)
+        manifest = ModelManifest.from_yaml(resolved_dir / "manifest.yaml")
+        manifest.verify_checksums(resolved_dir)
+
+        if config is None:
+            cfg = PipelineConfig(mode="dl_hybrid", wire_mode="unet", models_dir=resolved_dir)
+        elif config.models_dir is None:
+            cfg = config.model_copy(update={"models_dir": resolved_dir})
+        else:
+            cfg = config
+
+        port_refiner: CropPortHeadRefiner | None = None
+        if manifest.port_head is not None:
+            ph_meta = manifest.port_head.metadata
+            port_refiner = CropPortHeadRefiner(
+                resolved_dir / manifest.port_head.filename,
+                device=cfg.device,
+                crop_size=ph_meta.get("crop_size", 320),
+                pad_scale=ph_meta.get("pad_scale", 1.1),
+                peak_threshold=ph_meta.get("peak_threshold", 0.25),
+            )
+
+        det_meta = manifest.detector.metadata
+        detector = YoloPoseDetector(
+            resolved_dir / manifest.detector.filename,
+            device=cfg.device,
+            imgsz=det_meta.get("imgsz", 1024),
+            conf_threshold=cfg.det_conf_threshold,
+            output_format=det_meta.get("output_format", "end2end_pose"),
+            port_refiner=port_refiner,
+        )
+
+        wire_meta = manifest.wire_seg.metadata
+        unet_seg = UnetWireSegmenter(
+            resolved_dir / manifest.wire_seg.filename,
+            device=cfg.device,
+            tile_size=wire_meta.get("tile_size", 256),
+            threshold=cfg.wire_threshold,
+            output_is_logits=wire_meta.get("output_is_logits", True),
+        )
+        ip_seg = ClassicalIpWireExtractor()
+        alt_wire_segmenters: dict[WireMode, WireSegmenterPort] = {
+            "unet": unet_seg,
+            "ip": ip_seg,
+        }
+
+        ocr_meta = manifest.ocr.metadata
+        ocr = ParseqOcrAdapter(
+            resolved_dir / manifest.ocr.filename,
+            device=cfg.device,
+            charset=manifest.charset,
+            img_height=ocr_meta.get("img_height", 32),
+            img_width=ocr_meta.get("img_width", 128),
+        )
+
+        provider_lists = [
+            detector.active_providers,
+            unet_seg.active_providers,
+            ocr.active_providers,
+        ]
+        if port_refiner is not None:
+            provider_lists.insert(1, port_refiner.active_providers)
+        active_providers: list[str] = []
+        for providers in provider_lists:
+            for provider in providers:
+                if provider not in active_providers:
+                    active_providers.append(provider)
+
+        erc_validator = StaticPhysicsErcValidator()
+        return cls(
+            preprocessor=ImageNormalizer(long_side=cfg.long_side),
+            detector=detector,
+            wire_segmenter=alt_wire_segmenters[cfg.wire_mode],
+            topology_builder=WireCcTopologyBuilder(crossing_mode=cfg.crossing_mode),
+            ocr=ocr,
+            associator=HungarianAssociator(mode=cfg.assoc_mode),
+            refiner=NoOpRefiner(),
+            erc_validator=erc_validator,
+            simulator=NgspiceRunner(timeout_s=cfg.ngspice_timeout_s, erc_validator=erc_validator),
+            config=cfg,
+            _alt_wire_segmenters=alt_wire_segmenters,
+            manifest_version=manifest.bundle_version,
+            active_providers=active_providers,
+        )
+
     def with_overrides(
         self,
         *,
+        wire_mode: WireMode | None = None,
         crossing_mode: CrossingMode | None = None,
         assoc_mode: AssocMode | None = None,
     ) -> PipelineOrchestrator:
-        """Return a shallow clone with overridden crossing/association stage modes."""
+        """Return a shallow clone with overridden wire/crossing/association stage modes."""
         updates: dict[str, object] = {}
+        wire_segmenter = self.wire_segmenter
         topology_builder = self.topology_builder
         associator = self.associator
+
+        if wire_mode is not None and wire_mode != self.config.wire_mode:
+            if wire_mode not in self._alt_wire_segmenters:
+                available = sorted(self._alt_wire_segmenters) or [self.config.wire_mode]
+                raise ValueError(
+                    f"Cannot override wire_mode to '{wire_mode}'; "
+                    f"available wire segmenters: {available}."
+                )
+            wire_segmenter = self._alt_wire_segmenters[wire_mode]
+            updates["wire_mode"] = wire_mode
 
         if crossing_mode is not None and crossing_mode != self.config.crossing_mode:
             if not isinstance(self.topology_builder, WireCcTopologyBuilder):
@@ -203,7 +327,7 @@ class PipelineOrchestrator:
         return PipelineOrchestrator(
             preprocessor=self.preprocessor,
             detector=self.detector,
-            wire_segmenter=self.wire_segmenter,
+            wire_segmenter=wire_segmenter,
             topology_builder=topology_builder,
             ocr=self.ocr,
             associator=associator,
@@ -211,6 +335,9 @@ class PipelineOrchestrator:
             erc_validator=self.erc_validator,
             simulator=self.simulator,
             config=self.config.model_copy(update=updates),
+            _alt_wire_segmenters=self._alt_wire_segmenters,
+            manifest_version=self.manifest_version,
+            active_providers=self.active_providers,
         )
 
     def parse(

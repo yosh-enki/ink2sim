@@ -5,3 +5,7 @@ assoc_mode: hungarian3
 long_side: 1024
 bleed_floating_ac: false
 ngspice_timeout_s: 10.0
+models_dir: null
+device: auto
+det_conf_threshold: 0.25
+wire_threshold: 0.5

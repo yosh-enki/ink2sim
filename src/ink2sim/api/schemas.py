@@ -22,6 +22,7 @@ class HealthResponse(BaseModel):
     ngspice_version: str
     onnx_providers: list[str] = Field(default_factory=list)
     models_loaded: bool = False
+    manifest_version: str | None = None
 
 
 class SimulateRequest(BaseModel):
