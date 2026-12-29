@@ -23,6 +23,7 @@ from training.eval.metrics import (
     compare_dc_op,
     compute_box_map,
     compute_cer_wer,
+    compute_port_oks_l2,
     compute_terminal_pair_prf1,
     compute_wire_iou,
     find_bipartite_isomorphism,
@@ -208,10 +209,13 @@ class FiveLevelEvalRunner:
         orchestrator: PipelineOrchestrator | None = None,
         use_oracle_perception: bool = False,
         config: PipelineConfig | None = None,
+        models_dir: Path | None = None,
     ) -> None:
         self.orchestrator = orchestrator
         self.use_oracle_perception = use_oracle_perception
         self.config = config
+        self.models_dir = Path(models_dir) if models_dir is not None else None
+        self._cached_orchestrator: PipelineOrchestrator | None = None
 
     def _validate_runner_config(self) -> None:
         if (
@@ -224,10 +228,10 @@ class FiveLevelEvalRunner:
                 "dl_hybrid requires Milestone 2 DL weights/adapters (U-Net++ / YOLO26s-Pose / "
                 "PARSeq). Use mode 'ip_baseline' for oracle evaluation."
             )
-        if not self.use_oracle_perception and self.orchestrator is None:
+        if not self.use_oracle_perception and self.orchestrator is None and self.models_dir is None:
             raise RuntimeError(
-                "FiveLevelEvalRunner requires an orchestrator when use_oracle_perception=False "
-                "(Milestone 2 ONNX detector/OCR weights are not installed yet)."
+                "FiveLevelEvalRunner requires an orchestrator or models_dir when "
+                "use_oracle_perception=False."
             )
 
     def _orchestrator_for_sample(
@@ -242,8 +246,14 @@ class FiveLevelEvalRunner:
                 ocr=OracleOcrAdapter(gt_texts or []),
                 config=self.config,
             )
-        assert self.orchestrator is not None
-        return self.orchestrator
+        if self.orchestrator is not None:
+            return self.orchestrator
+        if self._cached_orchestrator is None:
+            assert self.models_dir is not None
+            self._cached_orchestrator = PipelineOrchestrator.from_models_dir(
+                self.models_dir, config=self.config
+            )
+        return self._cached_orchestrator
 
     def evaluate_manifest(
         self, manifest_path: Path, levels: set[int] | None = None
@@ -274,6 +284,18 @@ class FiveLevelEvalRunner:
         l2_zero_dangling: list[float] = []
         l2_dc_path_valid: list[float] = []
         l2_ground_valid: list[float] = []
+        unsupported_tp = 0
+        unsupported_fp = 0
+
+        caveats: list[str] = []
+
+        def _record_caveat(raw_caveat: Any) -> None:
+            text = str(raw_caveat).strip()
+            if text and text not in caveats:
+                caveats.append(text)
+
+        for raw_caveat in manifest.get("caveats") or []:
+            _record_caveat(raw_caveat)
 
         # Level 3 accumulators.
         l3_iso: list[float] = []
@@ -294,6 +316,8 @@ class FiveLevelEvalRunner:
         need_parse = bool({2, 3, 4, 5} & req_levels)
 
         for sample in samples:
+            for raw_caveat in sample.get("caveats") or []:
+                _record_caveat(raw_caveat)
             raw_img_path = sample.get("image_path")
             if raw_img_path is None:
                 continue
@@ -392,6 +416,25 @@ class FiveLevelEvalRunner:
                 l2_zero_dangling.append(0.0 if _has_error(erc, {"DANGLING_PIN"}) else 1.0)
                 l2_dc_path_valid.append(0.0 if _has_error(erc, {"NO_DC_PATH_TO_GROUND"}) else 1.0)
                 l2_ground_valid.append(0.0 if _has_error(erc, _GROUND_ERROR_CODES) else 1.0)
+                if _has_error(erc, {"UNSUPPORTED_COMPONENT_TYPE"}):
+                    has_gt_label = gt_detections is not None or gt_ir is not None
+                    if has_gt_label:
+                        gt_has_unsupported = (
+                            gt_detections is not None
+                            and any(
+                                d.type == ComponentType.UNSUPPORTED_SYMBOL for d in gt_detections
+                            )
+                        ) or (
+                            gt_ir is not None
+                            and any(
+                                c.type == ComponentType.UNSUPPORTED_SYMBOL
+                                for c in gt_ir.components
+                            )
+                        )
+                        if gt_has_unsupported:
+                            unsupported_tp += 1
+                        else:
+                            unsupported_fp += 1
 
             iso = None
             net_mapping: dict[str, str] | None = None
@@ -443,17 +486,25 @@ class FiveLevelEvalRunner:
                     l5_tol5.append(1.0 if ok_5 else 0.0)
 
         box_map = compute_box_map(det_preds_all, det_gts_all) if det_gts_all else None
+        port_metrics = compute_port_oks_l2(det_preds_all, det_gts_all) if det_gts_all else None
         cer, wer = compute_cer_wer(ocr_preds_all, ocr_gts_all) if ocr_gts_all else (None, None)
+        unsupported_denom = unsupported_tp + unsupported_fp
+        unsupported_refusal_precision = (
+            float(unsupported_tp / unsupported_denom) if unsupported_denom > 0 else None
+        )
 
         return {
             "manifest_path": str(path),
             "n_total_samples": len(samples),
             "use_oracle_perception": self.use_oracle_perception,
             "levels_requested": sorted(req_levels),
+            "caveats": caveats,
             "level1_perception": {
                 "n_evaluated": l1_samples,
                 "map50": box_map["map50"] if box_map is not None else None,
                 "map50_95": box_map["map50_95"] if box_map is not None else None,
+                "mean_port_oks": port_metrics["mean_oks"] if port_metrics is not None else None,
+                "mean_port_l2_px": port_metrics["mean_l2_px"] if port_metrics is not None else None,
                 "mean_wire_iou": _mean_or_none(wire_ious),
                 "cer": cer,
                 "wer": wer,
@@ -464,6 +515,7 @@ class FiveLevelEvalRunner:
                 "zero_dangling_rate": _mean_or_none(l2_zero_dangling),
                 "dc_path_valid_rate": _mean_or_none(l2_dc_path_valid),
                 "ground_valid_rate": _mean_or_none(l2_ground_valid),
+                "unsupported_refusal_precision": unsupported_refusal_precision,
             },
             "level3_topology": {
                 "n_evaluated": len(l3_iso),

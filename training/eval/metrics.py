@@ -30,6 +30,17 @@ _MAX_VF2_CANDIDATES = 128
 _VAL_EXACT_REL_TOL = 1e-3
 _VAL_CLOSE_REL_TOL = 0.05
 _VAL_LOG_ERR_CAP = 10.0
+_UNPOLARIZED_TWO_PIN_PERMS: tuple[tuple[int, ...], ...] = ((0, 1), (1, 0))
+_CROSSOVER_PAIR_PERMS: tuple[tuple[int, ...], ...] = (
+    (0, 1, 2, 3),
+    (1, 0, 2, 3),
+    (0, 1, 3, 2),
+    (1, 0, 3, 2),
+    (2, 3, 0, 1),
+    (3, 2, 0, 1),
+    (2, 3, 1, 0),
+    (3, 2, 1, 0),
+)
 
 
 def bbox_iou(a: BBox, b: BBox) -> float:
@@ -149,6 +160,137 @@ def compute_box_map(
     return {
         "map50": float(np.mean(ap_50)),
         "map50_95": float(np.mean(all_threshold_aps)),
+    }
+
+
+def _port_permutations(cls_type: ComponentType, slot_count: int) -> tuple[tuple[int, ...], ...]:
+    if cls_type == ComponentType.CROSSOVER:
+        return _CROSSOVER_PAIR_PERMS
+    spec = REGISTRY[cls_type]
+    if not spec.polarized and len(spec.pin_slots) == 2:
+        return _UNPOLARIZED_TWO_PIN_PERMS
+    return (tuple(range(slot_count)),)
+
+
+def compute_port_oks_l2(
+    preds_per_image: Sequence[Sequence[RawDetection]],
+    gts_per_image: Sequence[Sequence[RawDetection]],
+    iou_threshold: float = 0.5,
+    kappa: float = 0.05,
+) -> dict[str, float | None]:
+    """Compute polarity-aware port keypoint OKS and mean L2 pixel error.
+
+    Unpolarized 2-pin symbols (``R/L/C/VAC``) are invariant to ``[p0, p1]`` swaps,
+    ``CROSSOVER`` uses the 8 wire-pair-preserving permutations, and polarized
+    sources (``VDC/IDC/IAC``) plus 1-pin ``GND`` enforce strict slot order.
+    """
+    if len(preds_per_image) != len(gts_per_image):
+        raise ValueError(
+            f"Prediction/GT image count mismatch: {len(preds_per_image)} != {len(gts_per_image)}."
+        )
+    if not math.isfinite(iou_threshold) or not (0.0 <= iou_threshold <= 1.0):
+        raise ValueError(f"iou_threshold must be in [0.0, 1.0], got {iou_threshold!r}.")
+    if not math.isfinite(kappa) or kappa <= 0.0:
+        raise ValueError(f"kappa must be finite and > 0, got {kappa!r}.")
+
+    obj_oks_scores: list[float] = []
+    all_l2_dists: list[float] = []
+    two_kappa_sq = 2.0 * kappa * kappa
+
+    for img_preds, img_gts in zip(preds_per_image, gts_per_image, strict=True):
+        if not img_preds or not img_gts:
+            continue
+        sorted_preds = sorted(img_preds, key=lambda det: float(det.confidence), reverse=True)
+        matched_gt: list[bool] = [False] * len(img_gts)
+
+        for pred in sorted_preds:
+            best_iou = 0.0
+            best_gt_idx: int | None = None
+            for gt_idx, gt in enumerate(img_gts):
+                if matched_gt[gt_idx] or gt.type != pred.type:
+                    continue
+                iou = bbox_iou(pred.bbox, gt.bbox)
+                if iou > best_iou:
+                    best_iou = iou
+                    best_gt_idx = gt_idx
+            if best_gt_idx is None or best_iou < iou_threshold:
+                continue
+
+            matched_gt[best_gt_idx] = True
+            gt = img_gts[best_gt_idx]
+            spec = REGISTRY[gt.type]
+            if gt.type == ComponentType.CROSSOVER:
+                slot_count = 4
+            elif spec.pin_slots:
+                slot_count = len(spec.pin_slots)
+            else:
+                slot_count = len(gt.keypoints)
+
+            visible_gt_slots = [
+                idx for idx in range(min(slot_count, len(gt.keypoints))) if gt.keypoints[idx][2] > 0
+            ]
+            if not visible_gt_slots:
+                continue
+
+            bw = max(0.0, float(gt.bbox[2]) - float(gt.bbox[0]))
+            bh = max(0.0, float(gt.bbox[3]) - float(gt.bbox[1]))
+            area_s2 = max(bw * bh, 1.0)
+            denom = area_s2 * two_kappa_sq
+            missing_penalty = max(math.hypot(bw, bh) * 10.0, 1e6)
+
+            perms = _port_permutations(gt.type, slot_count)
+            best_perm = perms[0]
+            best_cost: float | None = None
+            for perm in perms:
+                cost = 0.0
+                for g_idx in visible_gt_slots:
+                    p_idx = perm[g_idx]
+                    gx, gy, _ = gt.keypoints[g_idx]
+                    if p_idx < len(pred.keypoints):
+                        px, py, _ = pred.keypoints[p_idx]
+                        if (
+                            math.isfinite(px)
+                            and math.isfinite(py)
+                            and math.isfinite(gx)
+                            and math.isfinite(gy)
+                        ):
+                            cost += math.hypot(float(px) - float(gx), float(py) - float(gy))
+                            continue
+                    cost += missing_penalty
+                if best_cost is None or cost < best_cost:
+                    best_cost = cost
+                    best_perm = perm
+
+            oks_sum = 0.0
+            pair_l2_dists: list[float] = []
+            for g_idx in visible_gt_slots:
+                p_idx = best_perm[g_idx]
+                gx, gy, _ = gt.keypoints[g_idx]
+                if p_idx < len(pred.keypoints):
+                    px, py, _ = pred.keypoints[p_idx]
+                    if (
+                        math.isfinite(px)
+                        and math.isfinite(py)
+                        and math.isfinite(gx)
+                        and math.isfinite(gy)
+                    ):
+                        dist = math.hypot(float(px) - float(gx), float(py) - float(gy))
+                        oks_sum += math.exp(-(dist * dist) / denom)
+                        pair_l2_dists.append(dist)
+                        continue
+                oks_sum += 0.0
+
+            if pair_l2_dists:
+                obj_oks_scores.append(oks_sum / float(len(visible_gt_slots)))
+                all_l2_dists.extend(pair_l2_dists)
+
+    if not all_l2_dists:
+        return {"mean_oks": None, "mean_l2_px": None, "n_matched_ports": 0}
+
+    return {
+        "mean_oks": float(np.mean(obj_oks_scores)),
+        "mean_l2_px": float(np.mean(all_l2_dists)),
+        "n_matched_ports": len(all_l2_dists),
     }
 
 
