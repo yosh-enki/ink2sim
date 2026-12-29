@@ -80,6 +80,33 @@ DEFAULT_ABLATION_MATRIX: tuple[AblationRunSpec, ...] = (
     ),
 )
 
+ORACLE_IP_ABLATION_MATRIX: tuple[AblationRunSpec, ...] = (
+    AblationRunSpec(
+        name="ip_180_hungarian3",
+        wire_mode="ip",
+        crossing_mode="180deg",
+        assoc_mode="hungarian3",
+    ),
+    AblationRunSpec(
+        name="ip_off_hungarian3",
+        wire_mode="ip",
+        crossing_mode="off",
+        assoc_mode="hungarian3",
+    ),
+    AblationRunSpec(
+        name="ip_twopass_hungarian3",
+        wire_mode="ip",
+        crossing_mode="twopass",
+        assoc_mode="hungarian3",
+    ),
+    AblationRunSpec(
+        name="ip_180_nearest",
+        wire_mode="ip",
+        crossing_mode="180deg",
+        assoc_mode="nearest",
+    ),
+)
+
 
 def _is_real_camera_split(dataset_name: str) -> bool:
     """Return True when ``dataset_name`` identifies a real-camera / hand-drawn benchmark split."""
@@ -650,6 +677,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="Use oracle detector/OCR perception (IP baseline only; rejects wire_mode='unet').",
     )
     parser.add_argument(
+        "--matrix",
+        choices=("default", "ip_oracle"),
+        default=None,
+        help=(
+            "Ablation matrix preset (defaults to 'ip_oracle' when --oracle is set "
+            "and 'default' otherwise)."
+        ),
+    )
+    parser.add_argument(
         "--port-oks-threshold",
         type=float,
         default=0.75,
@@ -657,6 +693,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
     manifests = _parse_manifest_args(args.manifest, parser)
+    matrix_name = args.matrix if args.matrix is not None else (
+        "ip_oracle" if args.oracle else "default"
+    )
+    selected_matrix = (
+        ORACLE_IP_ABLATION_MATRIX if matrix_name == "ip_oracle" else DEFAULT_ABLATION_MATRIX
+    )
 
     try:
         json_path, md_path = run_ablation_suite(
@@ -664,6 +706,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             models_dir=args.models_dir,
             use_oracle_perception=args.oracle,
             out_dir=args.out_dir,
+            matrix=selected_matrix,
             port_oks_contingency_threshold=args.port_oks_threshold,
         )
     except ValueError as exc:
@@ -676,6 +719,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 __all__ = [
     "DEFAULT_ABLATION_MATRIX",
+    "ORACLE_IP_ABLATION_MATRIX",
     "AblationRunSpec",
     "main",
     "render_ablation_markdown",

@@ -77,7 +77,11 @@ def _fake_eval_result(
 
 
 def test_default_ablation_matrix_matches_spec() -> None:
-    from training.eval.ablation import DEFAULT_ABLATION_MATRIX, AblationRunSpec
+    from training.eval.ablation import (
+        DEFAULT_ABLATION_MATRIX,
+        ORACLE_IP_ABLATION_MATRIX,
+        AblationRunSpec,
+    )
 
     assert DEFAULT_ABLATION_MATRIX == (
         AblationRunSpec("dl_hybrid_full", "unet", "180deg", "hungarian3"),
@@ -85,6 +89,12 @@ def test_default_ablation_matrix_matches_spec() -> None:
         AblationRunSpec("crossing_off", "unet", "off", "hungarian3"),
         AblationRunSpec("crossing_twopass", "unet", "twopass", "hungarian3"),
         AblationRunSpec("assoc_nearest", "unet", "180deg", "nearest"),
+    )
+    assert ORACLE_IP_ABLATION_MATRIX == (
+        AblationRunSpec("ip_180_hungarian3", "ip", "180deg", "hungarian3"),
+        AblationRunSpec("ip_off_hungarian3", "ip", "off", "hungarian3"),
+        AblationRunSpec("ip_twopass_hungarian3", "ip", "twopass", "hungarian3"),
+        AblationRunSpec("ip_180_nearest", "ip", "180deg", "nearest"),
     )
 
 
@@ -368,7 +378,13 @@ def test_ablation_suite_validation_guards_and_orchestrator_reuse(tmp_path: Path)
 
 
 def test_ablation_cli_parses_args_and_stays_torch_free(tmp_path: Path) -> None:
-    from training.eval.ablation import main as ablation_main
+    from training.eval.ablation import (
+        DEFAULT_ABLATION_MATRIX,
+        ORACLE_IP_ABLATION_MATRIX,
+    )
+    from training.eval.ablation import (
+        main as ablation_main,
+    )
 
     m1 = tmp_path / "m1.json"
     m2 = tmp_path / "m2.json"
@@ -401,11 +417,54 @@ def test_ablation_cli_parses_args_and_stays_torch_free(tmp_path: Path) -> None:
     assert kwargs["models_dir"] == tmp_path / "models"
     assert kwargs["use_oracle_perception"] is False
     assert kwargs["out_dir"] == out_dir
+    assert kwargs["matrix"] == DEFAULT_ABLATION_MATRIX
     assert kwargs["port_oks_contingency_threshold"] == pytest.approx(0.8)
     assert mock_run.call_args.args[0] == {"synthetic_degraded": m1, "cghd_test": m2}
 
+    # Explicit --oracle --matrix default still aborts cleanly because default contains UNet runs.
+    with pytest.raises(SystemExit) as exc_info:
+        ablation_main(
+            [
+                "--oracle",
+                "--matrix",
+                "default",
+                "--manifest",
+                f"syn={m1}",
+                "--out-dir",
+                str(out_dir),
+            ]
+        )
+    assert exc_info.value.code == 2
+
     with pytest.raises(SystemExit):
         ablation_main(["--manifest", "bad_without_equals", "--out-dir", str(out_dir)])
+
+    # End-to-end --oracle defaults to ORACLE_IP_ABLATION_MATRIX and writes both report files.
+    syn_manifest = SyntheticRlcGenerator(seed=11).generate_dataset(
+        out_dir=tmp_path / "syn_cli",
+        n_samples=1,
+        degraded=False,
+        split_templates=["dc_divider"],
+    )
+    oracle_out = tmp_path / "oracle_out"
+    rc_oracle = ablation_main(
+        [
+            "--oracle",
+            "--manifest",
+            f"synthetic_cli={syn_manifest}",
+            "--out-dir",
+            str(oracle_out),
+        ]
+    )
+    assert rc_oracle == 0
+    json_path = oracle_out / "ablation_report.json"
+    md_path = oracle_out / "ablation_report.md"
+    assert json_path.exists()
+    assert md_path.exists()
+    report = json.loads(json_path.read_text(encoding="utf-8"))
+    assert list(report["datasets"]["synthetic_cli"]["runs"].keys()) == [
+        spec.name for spec in ORACLE_IP_ABLATION_MATRIX
+    ]
 
     proc = subprocess.run(
         [
