@@ -77,10 +77,10 @@ class TopologyBuilderPort(Protocol):
 
     def build(
         self,
-        image: NormalizedImage,
+        image_size: tuple[int, int],
         wire_mask: WireMaskResult,
         detections: list[RawDetection],
-    ) -> CircuitIR: ...
+    ) -> tuple[CircuitIR, dict[str, np.ndarray]]: ...
 
 
 @runtime_checkable
@@ -98,7 +98,11 @@ class OcrPort(Protocol):
 class AssociatorPort(Protocol):
     """Parses engineering values and binds OCR detections to CircuitIR components."""
 
-    def associate(self, circuit_ir: CircuitIR, ocr_result: OcrResult) -> CircuitIR: ...
+    def associate(
+        self,
+        components: list[RawDetection],
+        texts: list[TextDetection],
+    ) -> tuple[dict[int, list[TextDetection]], list[TextDetection]]: ...
 
 
 @runtime_checkable

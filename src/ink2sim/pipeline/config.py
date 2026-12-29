@@ -1,0 +1,39 @@
+"""Pydantic pipeline configuration loaded from YAML presets or constructed in Python."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Literal
+
+import yaml
+from pydantic import BaseModel, ConfigDict, Field
+
+from ink2sim.stages.topology.wire_cc_builder import CrossingMode
+
+PipelineMode = Literal["ip_baseline", "dl_hybrid"]
+WireMode = Literal["ip", "unet"]
+AssocMode = Literal["hungarian3", "nearest"]
+
+
+class PipelineConfig(BaseModel):
+    """Configuration controlling perception, topology, association, ERC, and ngspice stages."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    mode: PipelineMode = "ip_baseline"
+    wire_mode: WireMode = "ip"
+    crossing_mode: CrossingMode = "180deg"
+    assoc_mode: AssocMode = "hungarian3"
+    long_side: int = Field(default=1024, gt=0)
+    bleed_floating_ac: bool = False
+    ngspice_timeout_s: float = Field(default=10.0, gt=0.0)
+
+    @classmethod
+    def from_yaml(cls, path: Path) -> PipelineConfig:
+        """Load and strictly validate a ``PipelineConfig`` from a YAML file."""
+        raw = yaml.safe_load(Path(path).read_text(encoding="utf-8"))
+        if raw is None:
+            raw = {}
+        if not isinstance(raw, dict):
+            raise ValueError(f"Expected YAML mapping in {path}, got {type(raw).__name__}.")
+        return cls.model_validate(raw)

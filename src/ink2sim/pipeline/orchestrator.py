@@ -1,0 +1,327 @@
+"""End-to-end PipelineOrchestrator wiring all Milestone 1 perception, ERC, and SPICE stages."""
+
+from __future__ import annotations
+
+import base64
+import io
+import time
+from pathlib import Path
+
+import numpy as np
+from PIL import Image
+
+from ink2sim.domain.analysis import (
+    AcSweepConfig,
+    AnalysisMode,
+    ParseResult,
+    SimulationResult,
+    XRayArtifact,
+)
+from ink2sim.domain.ir import CircuitIR, ComponentNode, TextDetection
+from ink2sim.domain.layout import autoroute_manhattan_nets, snap_sketch_to_schematic_grid
+from ink2sim.domain.registry import ComponentType
+from ink2sim.pipeline.config import AssocMode, PipelineConfig
+from ink2sim.ports.stages import (
+    AssociatorPort,
+    DetectorPort,
+    ErcValidatorPort,
+    OcrPort,
+    PreprocessorPort,
+    RefinerPort,
+    SimulatorPort,
+    TopologyBuilderPort,
+    WireSegmenterPort,
+)
+from ink2sim.stages.association.grammar import parse_engineering_label
+from ink2sim.stages.association.hungarian_associator import HungarianAssociator
+from ink2sim.stages.preprocess.normalizer import ImageNormalizer
+from ink2sim.stages.refine.noop_refiner import NoOpRefiner
+from ink2sim.stages.spice.erc import StaticPhysicsErcValidator
+from ink2sim.stages.spice.ngspice_runner import NgspiceRunner
+from ink2sim.stages.topology.wire_cc_builder import CrossingMode, WireCcTopologyBuilder
+from ink2sim.stages.wire.ip_wire_extractor import ClassicalIpWireExtractor
+
+_STRUCTURAL_TYPES: frozenset[ComponentType] = frozenset(
+    {ComponentType.TEXT, ComponentType.JUNCTION, ComponentType.CROSSOVER}
+)
+
+
+class PipelineUnavailableError(RuntimeError):
+    """Raised when a requested pipeline mode requires weights/adapters not installed yet."""
+
+
+def _elapsed_ms(start: float) -> float:
+    return (time.perf_counter() - start) * 1000.0
+
+
+def _encode_xray_png(name: str, stage: str, array: np.ndarray) -> XRayArtifact:
+    if array.dtype == bool:
+        arr_u8 = np.ascontiguousarray(array.astype(np.uint8) * 255)
+    elif array.dtype == np.uint8:
+        arr_u8 = np.ascontiguousarray(array)
+    else:
+        arr_u8 = np.ascontiguousarray(np.clip(array, 0, 255).astype(np.uint8))
+
+    if arr_u8.ndim == 2:
+        pil_img = Image.fromarray(arr_u8, mode="L")
+    elif arr_u8.ndim == 3 and arr_u8.shape[2] == 3:
+        pil_img = Image.fromarray(arr_u8, mode="RGB")
+    else:
+        raise ValueError(f"Unsupported X-Ray array shape {arr_u8.shape} for '{name}'.")
+
+    buf = io.BytesIO()
+    pil_img.save(buf, format="PNG")
+    b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+    return XRayArtifact(
+        name=name,
+        stage=stage,
+        image_b64=b64,
+        width=int(arr_u8.shape[1]),
+        height=int(arr_u8.shape[0]),
+    )
+
+
+def _apply_text_to_component(comp: ComponentNode, txt: TextDetection) -> bool:
+    """Parse an assigned OCR label onto ``comp`` without discarding unparseable text."""
+    parsed = parse_engineering_label(txt.raw_text, component_hint=comp.type)
+    has_value = any(
+        val is not None
+        for val in (parsed.value_si, parsed.dc_value_si, parsed.ac_mag_si, parsed.freq_hz)
+    )
+    if parsed.refdes is None and not has_value:
+        return False
+
+    if parsed.refdes is not None:
+        comp.refdes = parsed.refdes
+
+    if has_value:
+        if parsed.value_si is not None:
+            comp.params.value_si = parsed.value_si
+        if parsed.dc_value_si is not None:
+            comp.params.dc_value_si = parsed.dc_value_si
+        if parsed.ac_mag_si is not None:
+            comp.params.ac_mag_si = parsed.ac_mag_si
+        if parsed.freq_hz is not None:
+            comp.params.freq_hz = parsed.freq_hz
+        if parsed.display_value is not None:
+            comp.params.display_value = parsed.display_value
+        comp.params.raw_ocr = txt.raw_text
+        comp.params.ocr_confidence = max(0.0, min(1.0, txt.confidence - parsed.confidence_penalty))
+
+    return True
+
+
+class PipelineOrchestrator:
+    """Composes pluggable perception, topology, association, ERC, and SPICE ports."""
+
+    def __init__(
+        self,
+        *,
+        preprocessor: PreprocessorPort,
+        detector: DetectorPort,
+        wire_segmenter: WireSegmenterPort,
+        topology_builder: TopologyBuilderPort,
+        ocr: OcrPort,
+        associator: AssociatorPort,
+        refiner: RefinerPort,
+        erc_validator: ErcValidatorPort,
+        simulator: SimulatorPort,
+        config: PipelineConfig | None = None,
+    ) -> None:
+        self.preprocessor = preprocessor
+        self.detector = detector
+        self.wire_segmenter = wire_segmenter
+        self.topology_builder = topology_builder
+        self.ocr = ocr
+        self.associator = associator
+        self.refiner = refiner
+        self.erc_validator = erc_validator
+        self.simulator = simulator
+        self.config = config or PipelineConfig()
+
+    @classmethod
+    def from_ip_baseline(
+        cls,
+        detector: DetectorPort,
+        ocr: OcrPort,
+        config: PipelineConfig | None = None,
+    ) -> PipelineOrchestrator:
+        """Build an orchestrator using Classical IP wire extraction and Hungarian association."""
+        cfg = config or PipelineConfig()
+        erc_validator = StaticPhysicsErcValidator()
+        return cls(
+            preprocessor=ImageNormalizer(long_side=cfg.long_side),
+            detector=detector,
+            wire_segmenter=ClassicalIpWireExtractor(),
+            topology_builder=WireCcTopologyBuilder(crossing_mode=cfg.crossing_mode),
+            ocr=ocr,
+            associator=HungarianAssociator(mode=cfg.assoc_mode),
+            refiner=NoOpRefiner(),
+            erc_validator=erc_validator,
+            simulator=NgspiceRunner(timeout_s=cfg.ngspice_timeout_s, erc_validator=erc_validator),
+            config=cfg,
+        )
+
+    def with_overrides(
+        self,
+        *,
+        crossing_mode: CrossingMode | None = None,
+        assoc_mode: AssocMode | None = None,
+    ) -> PipelineOrchestrator:
+        """Return a shallow clone with overridden crossing/association stage modes."""
+        updates: dict[str, object] = {}
+        topology_builder = self.topology_builder
+        associator = self.associator
+
+        if crossing_mode is not None and crossing_mode != self.config.crossing_mode:
+            topology_builder = WireCcTopologyBuilder(crossing_mode=crossing_mode)
+            updates["crossing_mode"] = crossing_mode
+        if assoc_mode is not None and assoc_mode != self.config.assoc_mode:
+            associator = HungarianAssociator(mode=assoc_mode)
+            updates["assoc_mode"] = assoc_mode
+
+        if not updates:
+            return self
+
+        return PipelineOrchestrator(
+            preprocessor=self.preprocessor,
+            detector=self.detector,
+            wire_segmenter=self.wire_segmenter,
+            topology_builder=topology_builder,
+            ocr=self.ocr,
+            associator=associator,
+            refiner=self.refiner,
+            erc_validator=self.erc_validator,
+            simulator=self.simulator,
+            config=self.config.model_copy(update=updates),
+        )
+
+    def parse(
+        self,
+        image_bytes_or_array: bytes | Path | np.ndarray,
+        include_xray: bool = False,
+        analysis_mode: AnalysisMode = AnalysisMode.OP,
+        bleed_floating_ac: bool | None = None,
+    ) -> ParseResult:
+        """Execute image normalization through layout and Static Physics ERC validation."""
+        timings_ms: dict[str, float] = {}
+
+        t0 = time.perf_counter()
+        norm = self.preprocessor.normalize(image_bytes_or_array)
+        timings_ms["preprocess"] = _elapsed_ms(t0)
+
+        t0 = time.perf_counter()
+        detections = self.detector.detect(norm)
+        timings_ms["detect"] = _elapsed_ms(t0)
+
+        t0 = time.perf_counter()
+        wire_res = self.wire_segmenter.extract_wires(norm)
+        timings_ms["wire"] = _elapsed_ms(t0)
+
+        image_size = (int(norm.rgb_u8.shape[1]), int(norm.rgb_u8.shape[0]))
+        t0 = time.perf_counter()
+        ir, topo_xray = self.topology_builder.build(image_size, wire_res, detections)
+        timings_ms["topology"] = _elapsed_ms(t0)
+
+        text_dets = [d for d in detections if d.type == ComponentType.TEXT]
+        component_dets = [d for d in detections if d.type not in _STRUCTURAL_TYPES]
+        if len(component_dets) != len(ir.components):
+            raise RuntimeError(
+                f"Topology builder component count ({len(ir.components)}) does not match "
+                f"non-structural detections ({len(component_dets)})."
+            )
+
+        t0 = time.perf_counter()
+        ocr_res = self.ocr.recognize(norm, text_dets)
+        timings_ms["ocr"] = _elapsed_ms(t0)
+
+        t0 = time.perf_counter()
+        matched_by_idx, unresolved_texts = self.associator.associate(component_dets, ocr_res.texts)
+        kept_unresolved = list(unresolved_texts)
+        for comp_idx, assigned_texts in matched_by_idx.items():
+            comp = ir.components[comp_idx]
+            for txt in assigned_texts:
+                if not _apply_text_to_component(comp, txt):
+                    kept_unresolved.append(txt)
+        ir.unresolved_texts = kept_unresolved
+        timings_ms["associate"] = _elapsed_ms(t0)
+
+        t0 = time.perf_counter()
+        ir = self.refiner.refine(ir)
+        timings_ms["refine"] = _elapsed_ms(t0)
+
+        t0 = time.perf_counter()
+        ir = snap_sketch_to_schematic_grid(ir)
+        ir = autoroute_manhattan_nets(ir)
+        timings_ms["layout"] = _elapsed_ms(t0)
+
+        effective_bleed = (
+            self.config.bleed_floating_ac if bleed_floating_ac is None else bleed_floating_ac
+        )
+        t0 = time.perf_counter()
+        ir, erc_report = self.erc_validator.validate(
+            ir,
+            analysis_mode=analysis_mode,
+            bleed_floating_ac=effective_bleed,
+        )
+        timings_ms["erc"] = _elapsed_ms(t0)
+
+        xray_artifacts: list[XRayArtifact] = []
+        if include_xray:
+            t0 = time.perf_counter()
+            for name, arr in wire_res.xray_steps.items():
+                xray_artifacts.append(_encode_xray_png(name, "wire", arr))
+            for name, arr in topo_xray.items():
+                xray_artifacts.append(_encode_xray_png(name, "topology", arr))
+            timings_ms["xray"] = _elapsed_ms(t0)
+
+        return ParseResult(
+            circuit_ir=ir,
+            erc_report=erc_report,
+            xray_artifacts=xray_artifacts,
+            timings_ms=timings_ms,
+        )
+
+    def simulate(
+        self,
+        ir: CircuitIR,
+        analysis: AnalysisMode,
+        ac_config: AcSweepConfig | None = None,
+        bleed_floating_ac: bool | None = None,
+    ) -> SimulationResult:
+        """Run Static ERC and real ``ngspice`` simulation for a ``CircuitIR``."""
+        effective_bleed = (
+            self.config.bleed_floating_ac if bleed_floating_ac is None else bleed_floating_ac
+        )
+        return self.simulator.simulate(
+            ir,
+            analysis_mode=analysis,
+            ac_config=ac_config,
+            bleed_floating_ac=effective_bleed,
+        )
+
+    def parse_and_simulate(
+        self,
+        image_bytes_or_array: bytes | Path | np.ndarray,
+        analysis: AnalysisMode = AnalysisMode.OP,
+        ac_config: AcSweepConfig | None = None,
+        bleed_floating_ac: bool | None = None,
+        include_xray: bool = False,
+    ) -> tuple[ParseResult, SimulationResult]:
+        """Run ``parse`` followed by ``simulate`` under the same analysis mode and bleed policy."""
+        effective_bleed = (
+            self.config.bleed_floating_ac if bleed_floating_ac is None else bleed_floating_ac
+        )
+        parse_res = self.parse(
+            image_bytes_or_array,
+            include_xray=include_xray,
+            analysis_mode=analysis,
+            bleed_floating_ac=effective_bleed,
+        )
+        sim_res = self.simulate(
+            parse_res.circuit_ir,
+            analysis=analysis,
+            ac_config=ac_config,
+            bleed_floating_ac=effective_bleed,
+        )
+        return parse_res, sim_res

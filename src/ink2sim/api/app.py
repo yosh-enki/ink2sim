@@ -1,0 +1,181 @@
+"""FastAPI REST API factory serving health, simulate, parse, and parse-and-simulate routes."""
+
+from __future__ import annotations
+
+from typing import Literal
+
+from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
+
+from ink2sim.api.schemas import HealthResponse, ParseAndSimulateResponse, SimulateRequest
+from ink2sim.domain.analysis import (
+    AcSweepConfig,
+    AnalysisMode,
+    ParseResult,
+    SimulationResult,
+)
+from ink2sim.pipeline.config import AssocMode, PipelineMode
+from ink2sim.pipeline.orchestrator import PipelineOrchestrator, PipelineUnavailableError
+from ink2sim.stages.spice.ngspice_runner import NgspiceRunner
+
+_LOCAL_CORS_ORIGINS: list[str] = [
+    "http://localhost:5173",
+    "http://127.0.0.1:5173",
+]
+
+
+def _get_onnx_providers() -> list[str]:
+    try:
+        import onnxruntime as ort  # type: ignore[import-not-found]
+    except ImportError:
+        return []
+    return list(ort.get_available_providers())
+
+
+def _resolve_orchestrator(
+    orchestrator: PipelineOrchestrator | None,
+    *,
+    pipeline_mode: PipelineMode,
+    crossing_mode: Literal["180deg", "twopass", "off"] | None,
+    assoc_mode: AssocMode | None,
+) -> PipelineOrchestrator:
+    if pipeline_mode == "dl_hybrid" and (
+        orchestrator is None or orchestrator.config.mode != "dl_hybrid"
+    ):
+        raise HTTPException(
+            status_code=503,
+            detail=(
+                "The 'dl_hybrid' pipeline requires Milestone 2 ONNX detector/OCR weights, "
+                "which are not installed yet."
+            ),
+        )
+    if orchestrator is None:
+        raise HTTPException(
+            status_code=503,
+            detail=(
+                "Perception pipeline is unavailable because Milestone 2 ONNX detector/OCR "
+                "weights are not installed yet. Submit CircuitIR JSON to POST /api/v1/simulate."
+            ),
+        )
+    return orchestrator.with_overrides(crossing_mode=crossing_mode, assoc_mode=assoc_mode)
+
+
+def create_app(
+    orchestrator: PipelineOrchestrator | None = None,
+    simulator: NgspiceRunner | None = None,
+) -> FastAPI:
+    """Create a FastAPI application with injected orchestrator and ngspice simulator."""
+    sim = simulator or NgspiceRunner()
+    api = FastAPI(
+        title="ink2sim API",
+        version="0.1.0",
+        description="Self-hosted hand-drawn circuit to SPICE simulation engine.",
+    )
+    api.add_middleware(
+        CORSMiddleware,
+        allow_origins=_LOCAL_CORS_ORIGINS,
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+
+    @api.get("/api/v1/health", response_model=HealthResponse)
+    def health() -> HealthResponse:
+        status: Literal["ok", "degraded"] = "ok"
+        try:
+            ngspice_version = sim.get_version()
+        except (RuntimeError, OSError) as exc:
+            status = "degraded"
+            ngspice_version = f"unavailable: {exc}"
+        return HealthResponse(
+            status=status,
+            ngspice_version=ngspice_version,
+            onnx_providers=_get_onnx_providers(),
+            models_loaded=orchestrator is not None,
+        )
+
+    @api.post("/api/v1/simulate", response_model=SimulationResult)
+    def simulate(req: SimulateRequest) -> SimulationResult:
+        return sim.simulate(
+            req.circuit_ir,
+            analysis_mode=req.analysis_mode,
+            ac_config=req.ac_config,
+            bleed_floating_ac=req.bleed_floating_ac,
+        )
+
+    @api.post("/api/v1/parse", response_model=ParseResult)
+    async def parse(
+        file: UploadFile = File(...),
+        pipeline_mode: PipelineMode = Form("ip_baseline"),
+        crossing_mode: Literal["180deg", "twopass", "off"] | None = Form(None),
+        assoc_mode: AssocMode | None = Form(None),
+        include_xray: bool = Form(False),
+        analysis_mode: AnalysisMode = Form(AnalysisMode.OP),
+        bleed_floating_ac: bool = Form(False),
+    ) -> ParseResult:
+        active_orch = _resolve_orchestrator(
+            orchestrator,
+            pipeline_mode=pipeline_mode,
+            crossing_mode=crossing_mode,
+            assoc_mode=assoc_mode,
+        )
+        image_bytes = await file.read()
+        if not image_bytes:
+            raise HTTPException(status_code=400, detail="Uploaded image file is empty.")
+        try:
+            return active_orch.parse(
+                image_bytes,
+                include_xray=include_xray,
+                analysis_mode=analysis_mode,
+                bleed_floating_ac=bleed_floating_ac,
+            )
+        except PipelineUnavailableError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @api.post("/api/v1/parse-and-simulate", response_model=ParseAndSimulateResponse)
+    async def parse_and_simulate(
+        file: UploadFile = File(...),
+        pipeline_mode: PipelineMode = Form("ip_baseline"),
+        crossing_mode: Literal["180deg", "twopass", "off"] | None = Form(None),
+        assoc_mode: AssocMode | None = Form(None),
+        include_xray: bool = Form(False),
+        analysis_mode: AnalysisMode = Form(AnalysisMode.OP),
+        f_start_hz: float = Form(1.0),
+        f_stop_hz: float = Form(1e6),
+        pts_per_decade: int = Form(50),
+        bleed_floating_ac: bool = Form(False),
+    ) -> ParseAndSimulateResponse:
+        active_orch = _resolve_orchestrator(
+            orchestrator,
+            pipeline_mode=pipeline_mode,
+            crossing_mode=crossing_mode,
+            assoc_mode=assoc_mode,
+        )
+        image_bytes = await file.read()
+        if not image_bytes:
+            raise HTTPException(status_code=400, detail="Uploaded image file is empty.")
+        ac_cfg = AcSweepConfig(
+            f_start_hz=f_start_hz,
+            f_stop_hz=f_stop_hz,
+            pts_per_decade=pts_per_decade,
+        )
+        try:
+            parse_res, sim_res = active_orch.parse_and_simulate(
+                image_bytes,
+                analysis=analysis_mode,
+                ac_config=ac_cfg,
+                bleed_floating_ac=bleed_floating_ac,
+                include_xray=include_xray,
+            )
+        except PipelineUnavailableError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return ParseAndSimulateResponse(parse=parse_res, simulation=sim_res)
+
+    return api
+
+
+app = create_app()

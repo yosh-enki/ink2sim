@@ -1,0 +1,7 @@
+mode: dl_hybrid
+wire_mode: unet
+crossing_mode: "180deg"
+assoc_mode: hungarian3
+long_side: 1024
+bleed_floating_ac: false
+ngspice_timeout_s: 10.0
