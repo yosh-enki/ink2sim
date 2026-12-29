@@ -149,11 +149,19 @@ def test_tiled_stroke_dataset_manifest_direct_small_padding_and_norm(tmp_path: P
     assert str(mask_t.dtype) == "torch.float32"
     assert set(np.unique(mask_t.numpy())).issubset({0.0, 1.0})
 
-    # Verify exact ImageNet normalization matches UnetWireSegmenter on white pixels.
-    white_expected = (1.0 - IMAGENET_MEAN.reshape(3)) / IMAGENET_STD.reshape(3)
+    # Verify exact ImageNet normalization matches UnetWireSegmenter constants and pixel values.
+    from ink2sim.stages.wire.unet_wire_segmenter import (
+        _IMAGENET_MEAN as SEG_MEAN,
+    )
+    from ink2sim.stages.wire.unet_wire_segmenter import (
+        _IMAGENET_STD as SEG_STD,
+    )
+
+    assert np.array_equal(IMAGENET_MEAN, SEG_MEAN)
+    assert np.array_equal(IMAGENET_STD, SEG_STD)
     rgb_245_expected = ((245.0 / 255.0) - IMAGENET_MEAN.reshape(3)) / IMAGENET_STD.reshape(3)
     sample_px = img_t[:, 0, 0].numpy()
-    assert np.allclose(sample_px, rgb_245_expected, atol=1e-4) or np.all(sample_px < white_expected)
+    assert np.allclose(sample_px, rgb_245_expected, atol=1e-4)
 
     # 2) Direct directory discovery (without manifest.json)
     direct_dir = tmp_path / "ds_direct"
@@ -212,6 +220,96 @@ def test_tiled_stroke_dataset_positive_hard_negative_ratio(tmp_path: Path) -> No
     pos_count = sum(1 for _ in range(n_draws) if float(ds[0][1].sum().item()) > 0.0)
     # Expect ~70% positive / ~30% negative within wide binomial margin.
     assert 50 <= pos_count <= 90
+
+
+def test_unet_wire_module_false_weights_disables_pretrained(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pytest.importorskip("torch")
+    smp = pytest.importorskip("segmentation_models_pytorch")
+    timm = pytest.importorskip("timm")
+    from training.models.unet_wire import UnetWireModule
+
+    captured_smp_weights: list[object] = []
+    orig_unet_pp = smp.UnetPlusPlus
+
+    def spy_unet_pp(*args: object, **kwargs: object) -> object:
+        captured_smp_weights.append(kwargs.get("encoder_weights"))
+        return orig_unet_pp(*args, **kwargs)
+
+    captured_timm_pretrained: list[object] = []
+    orig_create_model = timm.create_model
+
+    def spy_create_model(*args: object, **kwargs: object) -> object:
+        if "pretrained" in kwargs:
+            captured_timm_pretrained.append(kwargs["pretrained"])
+        return orig_create_model(*args, **kwargs)
+
+    monkeypatch.setattr(smp, "UnetPlusPlus", spy_unet_pp)
+    monkeypatch.setattr(timm, "create_model", spy_create_model)
+
+    _ = UnetWireModule(encoder_name="mobilenet_v3_large", encoder_weights=False)  # type: ignore[arg-type]
+    _ = UnetWireModule(encoder_name="mobilenet_v3_large", encoder_weights=None)
+    assert captured_smp_weights == [None, None]
+    assert captured_timm_pretrained == [False, False]
+
+    # Also verify non-timm encoder normalizes False -> None and "imagenet" stays enabled (mocked).
+    def capture_only(*args: object, **kwargs: object) -> None:
+        captured_smp_weights.append(kwargs.get("encoder_weights"))
+
+    monkeypatch.setattr(smp, "UnetPlusPlus", capture_only)
+    _ = UnetWireModule(encoder_name="resnet34", encoder_weights=False)  # type: ignore[arg-type]
+    _ = UnetWireModule(encoder_name="mobilenet_v3_large", encoder_weights="imagenet")
+    assert captured_smp_weights == [None, None, None, True]
+
+
+def test_val_crop_targets_off_center_wire_and_empty_union_iou_is_zero(tmp_path: Path) -> None:
+    torch = pytest.importorskip("torch")
+    from torch.utils.data import DataLoader, TensorDataset
+    from training.models.unet_wire import TiledStrokeDataset, _evaluate_val_iou
+
+    # Large 768x768 image with wire strictly in the top-left corner; center crop [256:512] is empty.
+    img = np.full((768, 768, 3), 245, dtype=np.uint8)
+    mask = np.zeros((768, 768), dtype=np.uint8)
+    cv2.rectangle(img, (20, 20), (80, 80), (15, 15, 15), thickness=4)
+    cv2.rectangle(mask, (20, 20), (80, 80), 255, thickness=4)
+
+    ip = tmp_path / "images" / "val" / "off_center.png"
+    mp = tmp_path / "masks" / "val" / "off_center.png"
+    ip.parent.mkdir(parents=True, exist_ok=True)
+    mp.parent.mkdir(parents=True, exist_ok=True)
+    Image.fromarray(img, mode="RGB").save(ip)
+    Image.fromarray(mask, mode="L").save(mp)
+
+    ds_val = TiledStrokeDataset(
+        tmp_path,
+        split="val",
+        tile_size=256,
+        is_train=False,
+        augment=False,
+    )
+    _, val_mask = ds_val[0]
+    assert float(val_mask.sum().item()) > 0.0
+
+    # Two equal disconnected wire clusters in opposite corners: positive-pixel nearest-to-mean
+    # must still yield a crop containing wire pixels (unlike raw midpoint).
+    mask_two = np.zeros((768, 768), dtype=np.uint8)
+    cv2.rectangle(mask_two, (10, 10), (30, 30), 255, thickness=-1)
+    cv2.rectangle(mask_two, (730, 730), (750, 750), 255, thickness=-1)
+    Image.fromarray(mask_two, mode="L").save(mp)
+    _, val_mask_two = ds_val[0]
+    assert float(val_mask_two.sum().item()) > 0.0
+
+    # Empty predictions against empty masks must return 0.0 (not 1.0).
+    class _AlwaysZeroLogits(torch.nn.Module):
+        def forward(self, x: torch.Tensor) -> torch.Tensor:
+            return torch.full((x.shape[0], 1, x.shape[2], x.shape[3]), -10.0, device=x.device)
+
+    empty_loader = DataLoader(
+        TensorDataset(torch.zeros((2, 3, 16, 16)), torch.zeros((2, 1, 16, 16))),
+        batch_size=2,
+    )
+    assert _evaluate_val_iou(_AlwaysZeroLogits(), empty_loader, torch.device("cpu")) == 0.0
 
 
 def test_unet_wire_smoke_train_export_parity_and_runtime_load(tmp_path: Path) -> None:

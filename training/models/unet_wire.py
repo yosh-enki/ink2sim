@@ -206,6 +206,15 @@ class TiledStrokeDataset(Dataset[tuple[torch.Tensor, torch.Tensor]]):
             return (0, 0)
 
         if not self.is_train:
+            ys, xs = np.nonzero(mask_bin)
+            if len(ys) > 0:
+                mean_y = float(ys.mean())
+                mean_x = float(xs.mean())
+                dist2 = (ys - mean_y) ** 2 + (xs - mean_x) ** 2
+                idx = int(np.argmin(dist2))
+                y0 = int(np.clip(int(ys[idx]) - ts // 2, 0, max_y))
+                x0 = int(np.clip(int(xs[idx]) - ts // 2, 0, max_x))
+                return (y0, x0)
             return (max_y // 2, max_x // 2)
 
         if self._rng.random() < self.positive_prob:
@@ -304,15 +313,18 @@ class UnetWireModule(nn.Module):
         smp_encoder = resolve_smp_encoder_name(encoder_name)
         smp_weights: str | bool | None = encoder_weights
         if smp_encoder.startswith("tu-"):
-            if encoder_weights is None or isinstance(encoder_weights, bool):
-                smp_weights = encoder_weights
-            elif encoder_weights == "imagenet":
+            if encoder_weights is None or encoder_weights is False:
+                # SMP get_encoder checks `weights is not None`, so False must map to None.
+                smp_weights = None
+            elif encoder_weights is True or encoder_weights == "imagenet":
                 smp_weights = True
             else:
                 raise ValueError(
                     f"Unsupported encoder_weights {encoder_weights!r} for timm encoder "
                     f"{smp_encoder!r}; expected 'imagenet', bool, or None."
                 )
+        elif encoder_weights is False:
+            smp_weights = None
         self.smp_encoder_name = smp_encoder
         self.model = smp.UnetPlusPlus(
             encoder_name=smp_encoder,
@@ -343,7 +355,7 @@ def _evaluate_val_iou(
         total_inter += float((preds * masks).sum().item())
         total_union += float(((preds + masks) > 0.0).to(torch.float32).sum().item())
     if total_union == 0.0:
-        return 1.0
+        return 0.0
     return total_inter / total_union
 
 
