@@ -201,7 +201,8 @@ class CameraDegradationAugmenter:
         return np.clip(blended * (1.0 - fade) + lift * fade * 8.0, 0.0, 255.0)
 
     def _apply_jpeg_artifacts(self, img_u8: np.ndarray) -> np.ndarray:
-        quality = int(self._rng.integers(self._jpeg_quality_range[0], self._jpeg_quality_range[1] + 1))
+        q_low, q_high = self._jpeg_quality_range
+        quality = int(self._rng.integers(q_low, q_high + 1))
         bgr = cv2.cvtColor(img_u8, cv2.COLOR_RGB2BGR)
         ok, buf = cv2.imencode(".jpg", bgr, [int(cv2.IMWRITE_JPEG_QUALITY), quality])
         if not ok:

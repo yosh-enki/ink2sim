@@ -49,6 +49,8 @@ class HarmonizedSample:
     texts: list[TextDetection]
     wire_mask_path: Path | None = None
     has_keypoints: bool = False
+    has_detections: bool | None = None
+    has_texts: bool | None = None
     ground_truth_ir: CircuitIR | None = None
     ground_truth_sim: SimulationResult | None = None
     caveats: list[str] = field(default_factory=list)
@@ -597,6 +599,20 @@ def export_eval_manifest(samples: Sequence[HarmonizedSample], out_dir: Path) -> 
             if caveat not in caveats_seen:
                 caveats_seen.append(caveat)
 
+        serialized_detections = (
+            None
+            if (
+                sample.has_detections is False
+                or (sample.has_detections is None and not sample.detections)
+            )
+            else [_serialize_detection(det) for det in sample.detections]
+        )
+        serialized_texts = (
+            None
+            if sample.has_texts is False or (sample.has_texts is None and not sample.texts)
+            else [txt.model_dump(mode="json") for txt in sample.texts]
+        )
+
         entries.append(
             {
                 "sample_id": sample.sample_id,
@@ -606,8 +622,8 @@ def export_eval_manifest(samples: Sequence[HarmonizedSample], out_dir: Path) -> 
                 "template_id": sample.template_id,
                 "has_keypoints": bool(sample.has_keypoints),
                 "image_path": _relative_or_abs(sample.image_path, manifest_dir),
-                "detections": [_serialize_detection(det) for det in sample.detections],
-                "texts": [txt.model_dump(mode="json") for txt in sample.texts],
+                "detections": serialized_detections,
+                "texts": serialized_texts,
                 "wire_mask_path": (
                     _relative_or_abs(sample.wire_mask_path, manifest_dir)
                     if sample.wire_mask_path is not None

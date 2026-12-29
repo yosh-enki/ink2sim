@@ -474,3 +474,78 @@ def test_camera_degradation_masks_keypoints_projected_out_of_bounds() -> None:
     kpts = result.detections[0].keypoints
     assert kpts[0][2] == 0
     assert kpts[2] == (0.0, 0.0, 0)
+
+
+def test_export_eval_manifest_distinguishes_unlabeled_null_from_annotated_empty(
+    tmp_path: Path,
+) -> None:
+    img = _write_dummy_rgb(tmp_path / "img.png")
+
+    unlabeled = HarmonizedSample(
+        sample_id="wire_only",
+        dataset_name="cghd",
+        split="val",
+        drafter_id="cghd:21",
+        template_id=None,
+        image_path=img,
+        image_size=(320, 240),
+        detections=[],
+        texts=[],
+    )
+    explicit_empty = HarmonizedSample(
+        sample_id="blank_annotated",
+        dataset_name="cghd",
+        split="val",
+        drafter_id="cghd:22",
+        template_id=None,
+        image_path=img,
+        image_size=(320, 240),
+        detections=[],
+        texts=[],
+        has_detections=True,
+        has_texts=True,
+    )
+    forced_null = HarmonizedSample(
+        sample_id="forced_null",
+        dataset_name="cghd",
+        split="test",
+        drafter_id="cghd:23",
+        template_id=None,
+        image_path=img,
+        image_size=(320, 240),
+        detections=[RawDetection(type=ComponentType.RESISTOR, bbox=(10.0, 10.0, 50.0, 30.0))],
+        texts=[TextDetection(raw_text="10k", bbox=(10.0, 35.0, 45.0, 55.0))],
+        has_detections=False,
+        has_texts=False,
+    )
+    populated = HarmonizedSample(
+        sample_id="populated",
+        dataset_name="synthetic",
+        split="test",
+        drafter_id="syn:1",
+        template_id="tpl_1",
+        image_path=img,
+        image_size=(320, 240),
+        detections=[RawDetection(type=ComponentType.RESISTOR, bbox=(10.0, 10.0, 50.0, 30.0))],
+        texts=[TextDetection(raw_text="10k", bbox=(10.0, 35.0, 45.0, 55.0))],
+    )
+
+    manifest_path = export_eval_manifest(
+        [unlabeled, explicit_empty, forced_null, populated], tmp_path / "eval_manifest.json"
+    )
+    data = json.loads(manifest_path.read_text(encoding="utf-8"))
+    by_id = {entry["sample_id"]: entry for entry in data["samples"]}
+
+    assert by_id["wire_only"]["detections"] is None
+    assert by_id["wire_only"]["texts"] is None
+
+    assert by_id["blank_annotated"]["detections"] == []
+    assert by_id["blank_annotated"]["texts"] == []
+
+    assert by_id["forced_null"]["detections"] is None
+    assert by_id["forced_null"]["texts"] is None
+
+    assert len(by_id["populated"]["detections"]) == 1
+    assert by_id["populated"]["detections"][0]["type"] == "resistor"
+    assert len(by_id["populated"]["texts"]) == 1
+    assert by_id["populated"]["texts"][0]["raw_text"] == "10k"
