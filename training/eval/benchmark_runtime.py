@@ -190,12 +190,16 @@ def benchmark_runtime(
     }
 
     providers = list(orchestrator.active_providers)
+    cuda_active = ("CUDAExecutionProvider" in providers) or (device == "cuda")
     passed_latency_gate = bool(median_latency_s <= max_latency_s)
-    passed_vram_gate = True if peak_vram_gb is None else bool(peak_vram_gb < max_vram_gb)
-    if "CUDAExecutionProvider" in providers and peak_vram_gb is None:
+    if cuda_active:
+        passed_vram_gate = bool(peak_vram_gb is not None and peak_vram_gb < max_vram_gb)
+    else:
+        passed_vram_gate = True if peak_vram_gb is None else bool(peak_vram_gb < max_vram_gb)
+    if cuda_active and peak_vram_gb is None:
         print(
-            "WARNING: CUDAExecutionProvider is active but peak GPU VRAM could not be measured "
-            "via nvidia-smi or torch.",
+            "WARNING: CUDA is active/requested but peak GPU VRAM could not be measured "
+            "via nvidia-smi or torch; failing VRAM gate closed.",
             file=sys.stderr,
         )
 

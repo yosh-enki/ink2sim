@@ -544,3 +544,102 @@ def test_runtime_benchmark_vram_sampling_handles_missing_nvidia_smi_and_parses_o
         patch.object(br.subprocess, "run", return_value=fake_proc),
     ):
         assert br._sample_process_vram_gb() == pytest.approx(1.5)
+
+
+def test_port_oks_l2_penalizes_unpredicted_vis_zero_keypoints():
+    r_gt_origin = RawDetection(
+        type=ComponentType.RESISTOR,
+        bbox=(0.0, 0.0, 40.0, 20.0),
+        confidence=1.0,
+        keypoints=[(0.0, 0.0, 2), (40.0, 0.0, 2)],
+    )
+    r_pred_all_unvis = RawDetection(
+        type=ComponentType.RESISTOR,
+        bbox=(0.0, 0.0, 40.0, 20.0),
+        confidence=0.95,
+        keypoints=[(0.0, 0.0, 0), (0.0, 0.0, 0)],
+    )
+    all_missing = compute_port_oks_l2([[r_pred_all_unvis]], [[r_gt_origin]])
+    assert all_missing["mean_oks"] == pytest.approx(0.0)
+    assert all_missing["mean_l2_px"] is None
+    assert all_missing["n_matched_ports"] == 0
+
+    r_gt_second = RawDetection(
+        type=ComponentType.RESISTOR,
+        bbox=(100.0, 100.0, 140.0, 120.0),
+        confidence=1.0,
+        keypoints=[(100.0, 110.0, 2), (140.0, 110.0, 2)],
+    )
+    r_pred_partial = RawDetection(
+        type=ComponentType.RESISTOR,
+        bbox=(100.0, 100.0, 140.0, 120.0),
+        confidence=0.90,
+        keypoints=[(100.0, 110.0, 2), (0.0, 0.0, 0)],
+    )
+    partial = compute_port_oks_l2([[r_pred_partial]], [[r_gt_second]])
+    assert partial["mean_oks"] == pytest.approx(0.5)
+    assert partial["mean_l2_px"] == pytest.approx(0.0)
+    assert partial["n_matched_ports"] == 1
+
+    # Combined image keeps the all-missing detection (0.0) averaged with partial (0.5) -> 0.25.
+    combined = compute_port_oks_l2(
+        [[r_pred_all_unvis, r_pred_partial]], [[r_gt_origin, r_gt_second]]
+    )
+    assert combined["mean_oks"] == pytest.approx(0.25)
+    assert combined["mean_l2_px"] == pytest.approx(0.0)
+    assert combined["n_matched_ports"] == 1
+
+
+def test_runtime_benchmark_fails_vram_gate_closed_on_cuda_when_unmeasured(tmp_path: Path):
+    from types import SimpleNamespace
+
+    from training.eval import benchmark_runtime as br
+
+    img = _write_circuit_image(tmp_path / "img.png")
+    fake_orch = SimpleNamespace(
+        active_providers=["CUDAExecutionProvider", "CPUExecutionProvider"],
+        manifest_version="m2-cuda-test",
+        parse=lambda _path: SimpleNamespace(timings_ms={"detect": 1.0, "wire": 2.0}),
+    )
+    with (
+        patch.object(PipelineOrchestrator, "from_models_dir", return_value=fake_orch),
+        patch.object(br, "_sample_process_vram_gb", return_value=None),
+        patch.object(br, "_sample_torch_peak_vram_gb", return_value=None),
+    ):
+        report_auto = br.benchmark_runtime(
+            tmp_path,
+            [img],
+            device="auto",
+            wire_mode="unet",
+            warmup_runs=0,
+            max_latency_s=10.0,
+            max_vram_gb=2.5,
+        )
+    assert report_auto.peak_vram_gb is None
+    assert report_auto.passed_latency_gate is True
+    assert report_auto.passed_vram_gate is False
+    assert report_auto.passed is False
+
+    # Also fail closed when device="cuda" is explicitly requested even without CUDA provider.
+    cpu_orch = SimpleNamespace(
+        active_providers=["CPUExecutionProvider"],
+        manifest_version="m2-cuda-req",
+        parse=lambda _path: SimpleNamespace(timings_ms={"detect": 1.0}),
+    )
+    with (
+        patch.object(PipelineOrchestrator, "from_models_dir", return_value=cpu_orch),
+        patch.object(br, "_sample_process_vram_gb", return_value=None),
+        patch.object(br, "_sample_torch_peak_vram_gb", return_value=None),
+    ):
+        report_cuda_req = br.benchmark_runtime(
+            tmp_path,
+            [img],
+            device="cuda",
+            wire_mode="unet",
+            warmup_runs=0,
+            max_latency_s=10.0,
+            max_vram_gb=2.5,
+        )
+    assert report_cuda_req.peak_vram_gb is None
+    assert report_cuda_req.passed_vram_gate is False
+    assert report_cuda_req.passed is False

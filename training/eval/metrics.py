@@ -172,6 +172,17 @@ def _port_permutations(cls_type: ComponentType, slot_count: int) -> tuple[tuple[
     return (tuple(range(slot_count)),)
 
 
+def _valid_pred_xy(
+    keypoints: Sequence[tuple[float, float, int]], index: int
+) -> tuple[float, float] | None:
+    if index >= len(keypoints):
+        return None
+    px, py, p_vis = keypoints[index]
+    if p_vis <= 0 or not (math.isfinite(px) and math.isfinite(py)):
+        return None
+    return float(px), float(py)
+
+
 def compute_port_oks_l2(
     preds_per_image: Sequence[Sequence[RawDetection]],
     gts_per_image: Sequence[Sequence[RawDetection]],
@@ -244,52 +255,35 @@ def compute_port_oks_l2(
             for perm in perms:
                 cost = 0.0
                 for g_idx in visible_gt_slots:
-                    p_idx = perm[g_idx]
                     gx, gy, _ = gt.keypoints[g_idx]
-                    if p_idx < len(pred.keypoints):
-                        px, py, _ = pred.keypoints[p_idx]
-                        if (
-                            math.isfinite(px)
-                            and math.isfinite(py)
-                            and math.isfinite(gx)
-                            and math.isfinite(gy)
-                        ):
-                            cost += math.hypot(float(px) - float(gx), float(py) - float(gy))
-                            continue
-                    cost += missing_penalty
+                    pred_xy = _valid_pred_xy(pred.keypoints, perm[g_idx])
+                    if pred_xy is not None and math.isfinite(gx) and math.isfinite(gy):
+                        cost += math.hypot(pred_xy[0] - float(gx), pred_xy[1] - float(gy))
+                    else:
+                        cost += missing_penalty
                 if best_cost is None or cost < best_cost:
                     best_cost = cost
                     best_perm = perm
 
             oks_sum = 0.0
-            pair_l2_dists: list[float] = []
             for g_idx in visible_gt_slots:
-                p_idx = best_perm[g_idx]
                 gx, gy, _ = gt.keypoints[g_idx]
-                if p_idx < len(pred.keypoints):
-                    px, py, _ = pred.keypoints[p_idx]
-                    if (
-                        math.isfinite(px)
-                        and math.isfinite(py)
-                        and math.isfinite(gx)
-                        and math.isfinite(gy)
-                    ):
-                        dist = math.hypot(float(px) - float(gx), float(py) - float(gy))
-                        oks_sum += math.exp(-(dist * dist) / denom)
-                        pair_l2_dists.append(dist)
-                        continue
-                oks_sum += 0.0
+                pred_xy = _valid_pred_xy(pred.keypoints, best_perm[g_idx])
+                if pred_xy is not None and math.isfinite(gx) and math.isfinite(gy):
+                    dist = math.hypot(pred_xy[0] - float(gx), pred_xy[1] - float(gy))
+                    oks_sum += math.exp(-(dist * dist) / denom)
+                    all_l2_dists.append(dist)
+                else:
+                    oks_sum += 0.0
 
-            if pair_l2_dists:
-                obj_oks_scores.append(oks_sum / float(len(visible_gt_slots)))
-                all_l2_dists.extend(pair_l2_dists)
+            obj_oks_scores.append(oks_sum / float(len(visible_gt_slots)))
 
-    if not all_l2_dists:
+    if not obj_oks_scores:
         return {"mean_oks": None, "mean_l2_px": None, "n_matched_ports": 0}
 
     return {
         "mean_oks": float(np.mean(obj_oks_scores)),
-        "mean_l2_px": float(np.mean(all_l2_dists)),
+        "mean_l2_px": float(np.mean(all_l2_dists)) if all_l2_dists else None,
         "n_matched_ports": len(all_l2_dists),
     }
 
