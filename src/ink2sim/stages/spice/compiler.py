@@ -66,8 +66,8 @@ def _sanitize_net_names(ir: CircuitIR) -> tuple[dict[str, str], dict[str, str]]:
 
     for net_id in sorted(nid for nid in all_net_ids if nid != "0"):
         base = re.sub(r"[^a-zA-Z0-9_]", "_", net_id) or "net"
-        if base == "0":
-            base = "n_0"
+        if base.lower() in {"0", "gnd"}:
+            base = f"n_{base}"
         candidate = base
         suffix = 2
         while candidate.lower() in used_lower:

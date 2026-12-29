@@ -501,3 +501,47 @@ def test_erc_is_non_mutating_and_idempotent_preserving_non_erc_warnings():
     canon2, rep2 = StaticPhysicsErcValidator().validate(canon1, AnalysisMode.OP)
     assert rep2.passed is True
     assert sum(1 for d in canon2.diagnostics if d.code == "AMBIGUOUS_CROSSING") == 1
+
+
+def test_compiler_escapes_ngspice_gnd_alias_on_non_ground_nets():
+    ir = CircuitIR(
+        image_size=(1024, 1024),
+        components=[
+            _part("V1", ComponentType.VDC, [("pos", "in"), ("neg", "0")], dc_value_si=5.0),
+            _part("R1", ComponentType.RESISTOR, [("p0", "in"), ("p1", "gnd")], value_si=1000.0),
+            _part("R2", ComponentType.RESISTOR, [("p0", "gnd"), ("p1", "GND")], value_si=1000.0),
+            _part("R3", ComponentType.RESISTOR, [("p0", "GND"), ("p1", "n_gnd")], value_si=1000.0),
+            _part("R4", ComponentType.RESISTOR, [("p0", "n_gnd"), ("p1", "0")], value_si=1000.0),
+            _part("G1", ComponentType.GND, [("p0", "0")]),
+        ],
+        nets=[
+            NetNode(id="0", is_ground=True),
+            NetNode(id="in"),
+            NetNode(id="gnd", is_ground=False),
+            NetNode(id="GND", is_ground=False),
+            NetNode(id="n_gnd", is_ground=False),
+        ],
+    )
+    canon, rep = StaticPhysicsErcValidator().validate(ir, AnalysisMode.OP)
+    assert rep.passed is True
+
+    op_net = SpiceNetlistCompiler().compile(canon, AnalysisMode.OP)
+    spice_names = [
+        op_net.net_id_to_spice["gnd"],
+        op_net.net_id_to_spice["GND"],
+        op_net.net_id_to_spice["n_gnd"],
+    ]
+    assert all(name.lower() not in {"0", "gnd"} for name in spice_names)
+    assert len({name.lower() for name in spice_names}) == 3
+    for orig in ("gnd", "GND", "n_gnd"):
+        assert op_net.spice_to_net_id[op_net.net_id_to_spice[orig]] == orig
+
+    circuit_lines = [
+        line
+        for line in op_net.netlist_text.splitlines()
+        if line.startswith(("R1 ", "R2 ", "R3 ", "R4 "))
+    ]
+    for line in circuit_lines:
+        tokens = line.split()
+        assert tokens[1].lower() != "gnd"
+        assert tokens[2].lower() != "gnd"
