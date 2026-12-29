@@ -56,8 +56,10 @@ def test_colab_notebook_is_valid_nbformat_with_syntax_clean_python_cells():
         f"Notebook stage order mismatch: {dict(zip(required_in_order, positions, strict=True))}"
     )
 
-    # Confirm export, optional port-head contingency, and bundle archive are present.
+    # Confirm export, optional port-head contingency, ngspice setup, and bundle archive.
     for token in (
+        "apt-get install -y -qq ngspice",
+        'shutil.which("ngspice")',
         "export_yolo_pose_onnx",
         "export_unet_onnx",
         "export_parseq_onnx",
@@ -66,6 +68,13 @@ def test_colab_notebook_is_valid_nbformat_with_syntax_clean_python_cells():
         "ink2sim_models_bundle.tar.gz",
     ):
         assert token in combined_code, f"Missing expected token {token!r} in notebook code cells."
+
+    # Confirm Section 8 archives from configurable BUNDLE_ARCHIVE and MODELS_OUT_DIR.
+    bundle_cell = code_sources[-1]
+    assert 'tarfile.open(BUNDLE_ARCHIVE, "w:gz")' in bundle_cell
+    assert "MODELS_OUT_DIR" in bundle_cell
+    assert "/content/ink2sim_work/models_bundle" not in bundle_cell
+    assert "/content/ink2sim_models_bundle.tar.gz" not in bundle_cell
 
 
 def test_local_smoke_train_runs_end_to_end_and_produces_verified_bundle(tmp_path: Path):

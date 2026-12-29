@@ -34,9 +34,10 @@ Trains, exports (opset-17 single-file ONNX), FP32-parity-checks, and packages th
         new_markdown_cell(
             """## 1. GPU / Environment Check & Repository Setup
 
-Verifies CUDA availability, checks `nvidia-smi`, clones/updates the repository if needed, and
-installs `ink2sim` with the `[onnx,train]` optional extras (which pull `onnxruntime-gpu[cuda,cudnn]`
-on Linux)."""
+Verifies CUDA availability, checks `nvidia-smi`, installs `ngspice` (required for real SPICE
+ground truth during synthetic dataset generation in Section 3), clones/updates the repository if
+needed, and installs `ink2sim` with the `[onnx,train]` optional extras (which pull
+`onnxruntime-gpu[cuda,cudnn]` on Linux)."""
         ),
         new_code_cell(
             """import os
@@ -48,6 +49,7 @@ REPO_BRANCH = os.environ.get("INK2SIM_REPO_BRANCH", "2026-12-29-milestone-2-ml-d
 REPO_DIR = Path(os.environ.get("INK2SIM_REPO_DIR", "/content/ink2sim"))
 
 !nvidia-smi
+!apt-get update -qq && apt-get install -y -qq ngspice
 
 if not (Path.cwd() / "pyproject.toml").is_file():
     if not REPO_DIR.is_dir():
@@ -61,12 +63,23 @@ if not (Path.cwd() / "pyproject.toml").is_file():
 !pip install -q -e ".[onnx,train]" """.rstrip()
         ),
         new_code_cell(
-            """from pathlib import Path
+            """import shutil
+import subprocess
+from pathlib import Path
 
 import onnxruntime as ort
 import torch
 
 print(f"Working directory: {Path.cwd()}")
+ngspice_bin = shutil.which("ngspice")
+if ngspice_bin is None:
+    raise RuntimeError(
+        "ngspice binary not found on PATH. Install it via `apt-get install ngspice`."
+    )
+ngspice_ver = subprocess.run([ngspice_bin, "--version"], capture_output=True, text=True, check=True)
+ver_line = (ngspice_ver.stdout or ngspice_ver.stderr).strip().splitlines()[0]
+print(f"ngspice: {ngspice_bin} ({ver_line})")
+
 print(f"PyTorch: {torch.__version__} | CUDA available: {torch.cuda.is_available()}")
 if torch.cuda.is_available():
     props = torch.cuda.get_device_properties(0)
@@ -370,7 +383,8 @@ tar -xzf ink2sim_models_bundle.tar.gz -C models
 ```"""
         ),
         new_code_cell(
-            """from dataclasses import asdict
+            """import tarfile
+from dataclasses import asdict
 
 from ink2sim.runtime.manifest import ModelManifest
 from training.models.bundle import build_model_manifest
@@ -411,8 +425,13 @@ manifest = ModelManifest.from_yaml(manifest_path)
 manifest.verify_checksums(MODELS_OUT_DIR)
 print(f"Verified bundle manifest at {manifest_path}")
 
-!tar -czf /content/ink2sim_models_bundle.tar.gz -C /content/ink2sim_work/models_bundle .
-!ls -lh /content/ink2sim_models_bundle.tar.gz
+BUNDLE_ARCHIVE.parent.mkdir(parents=True, exist_ok=True)
+with tarfile.open(BUNDLE_ARCHIVE, "w:gz") as tf:
+    for item in sorted(MODELS_OUT_DIR.rglob("*")):
+        if item.is_file():
+            tf.add(item, arcname=item.relative_to(MODELS_OUT_DIR).as_posix())
+archive_mb = BUNDLE_ARCHIVE.stat().st_size / (1024**2)
+print(f"Packed bundle archive: {BUNDLE_ARCHIVE} ({archive_mb:.2f} MiB)")
 
 try:
     from google.colab import files
