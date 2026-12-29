@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import io
 import math
+import subprocess
 import threading
 
 import httpx
@@ -335,3 +336,45 @@ def test_parse_returns_400_when_overriding_custom_adapter():
     )
     assert resp.status_code == 400
     assert "_CustomTopology" in resp.json()["detail"]
+
+
+def test_health_returns_degraded_on_ngspice_timeout():
+    class _TimeoutSim:
+        def get_version(self) -> str:
+            raise subprocess.TimeoutExpired(cmd=["ngspice", "--version"], timeout=1.0)
+
+    client = TestClient(create_app(simulator=_TimeoutSim()))  # type: ignore[arg-type]
+    resp = client.get("/api/v1/health")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["status"] == "degraded"
+    assert "unavailable" in body["ngspice_version"]
+
+
+def test_parse_routes_enforce_upload_size_limit(monkeypatch):
+    import importlib
+
+    app_module = importlib.import_module("ink2sim.api.app")
+
+    sample = SyntheticRlcGenerator(seed=42).generate_sample("dc_divider", degraded=False)
+    orch = PipelineOrchestrator.from_ip_baseline(
+        detector=OracleDetectorAdapter(sample.detections),
+        ocr=OracleOcrAdapter(sample.texts),
+    )
+    monkeypatch.setattr(app_module, "MAX_UPLOAD_BYTES", 16)
+    client = TestClient(create_app(orchestrator=orch))
+    oversized = b"x" * 17
+
+    r_parse = client.post(
+        "/api/v1/parse",
+        files={"file": ("big.png", oversized, "image/png")},
+        data={"pipeline_mode": "ip_baseline"},
+    )
+    assert r_parse.status_code == 413
+
+    r_combo = client.post(
+        "/api/v1/parse-and-simulate",
+        files={"file": ("big.png", oversized, "image/png")},
+        data={"pipeline_mode": "ip_baseline"},
+    )
+    assert r_combo.status_code == 413

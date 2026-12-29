@@ -57,6 +57,8 @@ def _parse_header(header_text: str) -> tuple[str, str, int, int, list[tuple[str,
         raise ValueError("Missing 'No. Variables' or 'No. Points' in .raw header.")
     if n_vars < 0 or n_points < 0:
         raise ValueError(f"Invalid .raw dimensions: n_vars={n_vars}, n_points={n_points}.")
+    if n_points < 1:
+        raise ValueError(f"Empty .raw plot (0 points): '{plotname}'.")
     if len(variables) != n_vars:
         raise ValueError(
             f"Expected {n_vars} variables in .raw header, found {len(variables)}."

@@ -207,6 +207,11 @@ class SpiceNetlistCompiler:
                 continue
 
             prefix = spec.spice_prefix
+            if not re.fullmatch(r"[A-Za-z0-9_]+", comp.refdes):
+                raise ValueError(
+                    f"Component {comp.id} refdes {comp.refdes!r} contains invalid characters; "
+                    "only ASCII letters, digits, and '_' are allowed."
+                )
             if prefix is None or not comp.refdes.upper().startswith(prefix.upper()):
                 raise ValueError(
                     f"Component {comp.id} refdes '{comp.refdes}' must start with "

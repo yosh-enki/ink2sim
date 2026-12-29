@@ -283,7 +283,13 @@ class NgspiceRunner:
                 for arr in plot.data.values():
                     if not np.all(np.isfinite(arr)):
                         code = _classify_ngspice_error(log)
-                        return None, log, ("CONVERGENCE_FAILED" if code == "UNKNOWN" else code)
+                        note = "ngspice produced non-finite .raw values."
+                        diag_log = (
+                            log
+                            if "non-finite" in log.lower()
+                            else (f"{log}\n{note}" if log else note)
+                        )
+                        return None, diag_log, ("CONVERGENCE_FAILED" if code == "UNKNOWN" else code)
 
             return plots, log, None
 
@@ -383,6 +389,12 @@ class NgspiceRunner:
                 elapsed_ms=self._elapsed_ms(t0),
             )
 
+        refdes_to_id: dict[str, str] = {}
+        if op_compiled is not None:
+            refdes_to_id = dict(op_compiled.refdes_to_id)
+        elif ac_compiled is not None:
+            refdes_to_id = dict(ac_compiled.refdes_to_id)
+
         if op_compiled is not None:
             netlist_sections.append(
                 f"* === OP ANALYSIS ===\n{op_compiled.netlist_text}"
@@ -399,6 +411,7 @@ class NgspiceRunner:
                     netlist="\n".join(netlist_sections),
                     ngspice_log="\n\n".join(log_sections),
                     error_code=err_code or "UNKNOWN",
+                    refdes_to_id=refdes_to_id,
                     elapsed_ms=self._elapsed_ms(t0),
                 )
             dc_op = _extract_dc_op(canon_ir, op_compiled, plots[0])
@@ -422,6 +435,7 @@ class NgspiceRunner:
                     ngspice_log="\n\n".join(log_sections),
                     error_code=err_code or "UNKNOWN",
                     injected_bleed_nodes=injected_bleed_nodes,
+                    refdes_to_id=refdes_to_id,
                     elapsed_ms=self._elapsed_ms(t0),
                 )
             ac_sweep, parse_err = _extract_ac_sweep(canon_ir, ac_compiled, plots[0])
@@ -436,6 +450,7 @@ class NgspiceRunner:
                     ngspice_log="\n\n".join(log_sections),
                     error_code="UNKNOWN",
                     injected_bleed_nodes=injected_bleed_nodes,
+                    refdes_to_id=refdes_to_id,
                     elapsed_ms=self._elapsed_ms(t0),
                 )
 
@@ -447,5 +462,6 @@ class NgspiceRunner:
             ac_sweep=ac_sweep,
             ngspice_log="\n\n".join(log_sections),
             injected_bleed_nodes=injected_bleed_nodes,
+            refdes_to_id=refdes_to_id,
             elapsed_ms=self._elapsed_ms(t0),
         )

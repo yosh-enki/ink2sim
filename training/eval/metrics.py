@@ -571,6 +571,8 @@ def compare_dc_op(
     """Compare mapped DC operating-point node voltages and branch currents."""
     if not math.isfinite(rel_tol) or rel_tol < 0.0:
         raise ValueError(f"rel_tol must be finite and >= 0, got {rel_tol!r}.")
+    if not gt.node_voltages and not gt.branch_currents:
+        return False
 
     pred_voltages = _remap_dict_keys(pred.node_voltages, net_mapping)
     if pred_voltages is None:
@@ -656,8 +658,13 @@ def compare_ac_sweep(
                 and math.isfinite(g_ph)
             ):
                 return False
-            p_mag = 10.0 ** (p_db / 20.0)
-            g_mag = 10.0 ** (g_db / 20.0)
+            try:
+                p_mag = 10.0 ** (p_db / 20.0)
+                g_mag = 10.0 ** (g_db / 20.0)
+            except OverflowError:
+                return False
+            if not (math.isfinite(p_mag) and math.isfinite(g_mag)):
+                return False
             if not math.isclose(p_mag, g_mag, rel_tol=rel_tol, abs_tol=_AC_MAG_ABS_TOL):
                 return False
             if max(p_mag, g_mag) >= _AC_PHASE_ZERO_MAG_FLOOR:

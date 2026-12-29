@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 import subprocess
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -119,10 +120,14 @@ def test_ngspice_rc_lowpass_ac_bode_and_cutoff_and_capacitor_current():
     assert res.ac_sweep is not None
     v_out = res.ac_sweep.node_traces["out"]
     assert any(math.isclose(fc, 159.155, rel_tol=0.03) for fc in v_out.cutoff_hz)
-    # Derived AC branch current I(C1) == I(R1) at every frequency
+    # Derived AC branch current I(C1) == I(R1) in magnitude and phase at every frequency
     i_r1 = res.ac_sweep.branch_traces["R1"]
     i_c1 = res.ac_sweep.branch_traces["C1"]
     assert all(math.isclose(a, b, abs_tol=1e-3) for a, b in zip(i_r1.mag_db, i_c1.mag_db))
+    assert all(
+        abs(((a - b + 180.0) % 360.0) - 180.0) <= 1.0
+        for a, b in zip(i_r1.phase_deg, i_c1.phase_deg)
+    )
 
 
 def test_ngspice_capacitive_divider_converges_with_explicit_ac_bleed():
@@ -145,8 +150,12 @@ def test_ngspice_capacitive_divider_converges_with_explicit_ac_bleed():
     assert res.converged is True
     assert res.ac_sweep is not None
     assert res.injected_bleed_nodes == ["mid"]
-    mid_db = res.ac_sweep.node_traces["mid"].mag_db[-1]  # 0.5 -> -6.0206 dB
+    mid_trace = res.ac_sweep.node_traces["mid"]
+    mid_db = mid_trace.mag_db[-1]  # 0.5 -> -6.0206 dB
     assert math.isclose(mid_db, -6.0206, abs_tol=0.05)
+    assert all(
+        abs(((ph + 180.0) % 360.0) - 180.0) <= 1.0 for ph in mid_trace.phase_deg
+    )
 
 
 def test_ngspice_rlc_bandpass_reads_il_iv_and_derives_ic_ir():
@@ -366,6 +375,14 @@ def test_parse_ngspice_raw_multi_plot_and_errors():
         parse_ngspice_raw(b"Plotname: OP\nFlags: real\nNo. Variables: 1\nNo. Points: 1\nValues:\n")
     with pytest.raises(ValueError, match="Truncated"):
         parse_ngspice_raw(op_bytes[:-4])
+    zero_pt_bytes = _make_raw_plot_bytes(
+        plotname="Operating Point",
+        flags="real",
+        variables=[("v(out)", "voltage")],
+        rows=np.empty((0, 1), dtype="<f8"),
+    )
+    with pytest.raises(ValueError, match="0 points"):
+        parse_ngspice_raw(zero_pt_bytes)
 
 
 def test_compute_cutoff_frequencies_edge_cases():
@@ -445,3 +462,89 @@ def test_ngspice_timeout_and_missing_binary(monkeypatch: pytest.MonkeyPatch):
     )
     assert res_missing.converged is False
     assert res_missing.error_code == "UNKNOWN"
+
+
+def test_ngspice_rejects_zero_point_raw_and_logs_non_finite_values(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    ir = CircuitIR(
+        image_size=(1024, 1024),
+        components=[
+            _part("V1", ComponentType.VDC, [("pos", "in"), ("neg", "0")], dc_value_si=5.0),
+            _part("R1", ComponentType.RESISTOR, [("p0", "in"), ("p1", "0")], value_si=1000.0),
+            _part("G1", ComponentType.GND, [("p0", "0")]),
+        ],
+        nets=[NetNode(id="0", is_ground=True), NetNode(id="in")],
+    )
+
+    zero_pt = _make_raw_plot_bytes(
+        plotname="Operating Point",
+        flags="real",
+        variables=[("v(in)", "voltage")],
+        rows=np.empty((0, 1), dtype="<f8"),
+    )
+
+    def fake_zero_pt(cmd, **kwargs):
+        raw_path = Path(cmd[cmd.index("-r") + 1])
+        raw_path.write_bytes(zero_pt)
+        return subprocess.CompletedProcess(cmd, returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", fake_zero_pt)
+    res_zero = NgspiceRunner().simulate(ir, AnalysisMode.OP)
+    assert res_zero.converged is False
+    assert res_zero.dc_op is None
+    assert "0 points" in res_zero.ngspice_log
+
+    nan_raw = _make_raw_plot_bytes(
+        plotname="Operating Point",
+        flags="real",
+        variables=[("v(in)", "voltage")],
+        rows=np.array([[float("nan")]], dtype="<f8"),
+    )
+
+    def fake_nan(cmd, **kwargs):
+        raw_path = Path(cmd[cmd.index("-r") + 1])
+        raw_path.write_bytes(nan_raw)
+        return subprocess.CompletedProcess(cmd, returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", fake_nan)
+    res_nan = NgspiceRunner().simulate(ir, AnalysisMode.OP)
+    assert res_nan.converged is False
+    assert res_nan.error_code == "CONVERGENCE_FAILED"
+    assert "non-finite" in res_nan.ngspice_log.lower()
+
+
+def test_ngspice_refdes_to_id_maps_disambiguated_refdes():
+    ir = CircuitIR(
+        image_size=(1024, 1024),
+        components=[
+            _part(
+                "V1",
+                ComponentType.VDC,
+                [("pos", "in"), ("neg", "0")],
+                dc_value_si=10.0,
+                ac_mag_si=1.0,
+            ),
+            _part("R1a", ComponentType.RESISTOR, [("p0", "in"), ("p1", "out")], value_si=1000.0),
+            _part("R1b", ComponentType.RESISTOR, [("p0", "out"), ("p1", "0")], value_si=1000.0),
+            _part("G1", ComponentType.GND, [("p0", "0")]),
+        ],
+        nets=[NetNode(id="0", is_ground=True), NetNode(id="in"), NetNode(id="out")],
+    )
+    ir.components[1].refdes = "R1"
+    ir.components[2].refdes = "R1"
+
+    res = NgspiceRunner().simulate(
+        ir,
+        AnalysisMode.BOTH,
+        AcSweepConfig(f_start_hz=10.0, f_stop_hz=100.0, pts_per_decade=4),
+    )
+    assert res.converged is True
+    assert len(res.refdes_to_id) == 3
+    assert set(res.refdes_to_id.values()) == {"V1", "R1a", "R1b"}
+    assert res.refdes_to_id["R1"] == "R1a"
+    assert res.dc_op is not None
+    assert set(res.dc_op.branch_currents.keys()) == set(res.refdes_to_id.keys())
+    assert set(res.dc_op.element_powers.keys()) == set(res.refdes_to_id.keys())
+    assert res.ac_sweep is not None
+    assert set(res.ac_sweep.branch_traces.keys()) == set(res.refdes_to_id.keys())

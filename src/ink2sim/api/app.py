@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import subprocess
 from typing import Literal
 
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
@@ -19,10 +20,25 @@ from ink2sim.pipeline.config import AssocMode, PipelineMode
 from ink2sim.pipeline.orchestrator import PipelineOrchestrator, PipelineUnavailableError
 from ink2sim.stages.spice.ngspice_runner import NgspiceRunner
 
+MAX_UPLOAD_BYTES = 20 * 1024 * 1024
+
 _LOCAL_CORS_ORIGINS: list[str] = [
     "http://localhost:5173",
     "http://127.0.0.1:5173",
 ]
+
+
+async def _read_bounded_upload(file: UploadFile) -> bytes:
+    max_bytes = MAX_UPLOAD_BYTES
+    image_bytes = await file.read(max_bytes + 1)
+    if len(image_bytes) > max_bytes:
+        raise HTTPException(
+            status_code=413,
+            detail=f"Uploaded image exceeds maximum allowed size of {max_bytes} bytes.",
+        )
+    if not image_bytes:
+        raise HTTPException(status_code=400, detail="Uploaded image file is empty.")
+    return image_bytes
 
 
 def _get_onnx_providers() -> list[str]:
@@ -99,7 +115,7 @@ def create_app(
         status: Literal["ok", "degraded"] = "ok"
         try:
             ngspice_version = sim.get_version()
-        except (RuntimeError, OSError) as exc:
+        except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
             status = "degraded"
             ngspice_version = f"unavailable: {exc}"
         return HealthResponse(
@@ -134,9 +150,7 @@ def create_app(
             crossing_mode=crossing_mode,
             assoc_mode=assoc_mode,
         )
-        image_bytes = await file.read()
-        if not image_bytes:
-            raise HTTPException(status_code=400, detail="Uploaded image file is empty.")
+        image_bytes = await _read_bounded_upload(file)
         try:
             return await run_in_threadpool(
                 active_orch.parse,
@@ -169,9 +183,7 @@ def create_app(
             crossing_mode=crossing_mode,
             assoc_mode=assoc_mode,
         )
-        image_bytes = await file.read()
-        if not image_bytes:
-            raise HTTPException(status_code=400, detail="Uploaded image file is empty.")
+        image_bytes = await _read_bounded_upload(file)
         ac_cfg = AcSweepConfig(
             f_start_hz=f_start_hz,
             f_stop_hz=f_stop_hz,

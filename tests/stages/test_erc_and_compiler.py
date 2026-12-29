@@ -158,22 +158,50 @@ def test_validator_conforms_to_erc_port():
 
 
 def test_erc_catches_self_shorted_components():
-    ir = CircuitIR(
+    # Passives and current sources emit warnings and do not block ERC when no errors exist.
+    warn_ir = CircuitIR(
         image_size=(1024, 1024),
         components=[
             _part("V1", ComponentType.VDC, [("pos", "in"), ("neg", "0")], dc_value_si=5.0),
             _part("R1", ComponentType.RESISTOR, [("p0", "in"), ("p1", "in")], value_si=100.0),
-            _part("V2", ComponentType.VDC, [("pos", "in"), ("neg", "in")], dc_value_si=1.0),
+            _part("L1", ComponentType.INDUCTOR, [("p0", "in"), ("p1", "in")], value_si=1e-3),
+            _part("C1", ComponentType.CAPACITOR, [("p0", "in"), ("p1", "in")], value_si=1e-6),
+            _part("I1", ComponentType.IDC, [("tail", "in"), ("head", "in")], dc_value_si=1e-3),
             _part("R2", ComponentType.RESISTOR, [("p0", "in"), ("p1", "0")], value_si=100.0),
             _part("G1", ComponentType.GND, [("p0", "0")]),
         ],
         nets=[NetNode(id="0", is_ground=True), NetNode(id="in")],
     )
-    _, report = StaticPhysicsErcValidator().validate(ir, AnalysisMode.OP)
-    assert report.passed is False
-    shorted = [d for d in report.diagnostics if d.code == "SELF_SHORTED_COMPONENT"]
-    assert len(shorted) == 2
-    assert {cid for d in shorted for cid in d.component_ids} == {"R1", "V2"}
+    _, warn_report = StaticPhysicsErcValidator().validate(warn_ir, AnalysisMode.OP)
+    assert warn_report.passed is True
+    warn_shorted = [d for d in warn_report.diagnostics if d.code == "SELF_SHORTED_COMPONENT"]
+    assert len(warn_shorted) == 4
+    assert {cid for d in warn_shorted for cid in d.component_ids} == {"R1", "L1", "C1", "I1"}
+    assert all(d.severity == "warning" for d in warn_shorted)
+
+    # Voltage sources (VDC, VAC) emit errors and fail ERC.
+    err_ir = warn_ir.model_copy(deep=True)
+    err_ir.components.extend(
+        [
+            _part("V2", ComponentType.VDC, [("pos", "in"), ("neg", "in")], dc_value_si=1.0),
+            _part("V3", ComponentType.VAC, [("p0", "in"), ("p1", "in")], ac_mag_si=1.0),
+        ]
+    )
+    _, err_report = StaticPhysicsErcValidator().validate(err_ir, AnalysisMode.OP)
+    assert err_report.passed is False
+    shorted = {
+        d.component_ids[0]: d.severity
+        for d in err_report.diagnostics
+        if d.code == "SELF_SHORTED_COMPONENT"
+    }
+    assert shorted == {
+        "R1": "warning",
+        "L1": "warning",
+        "C1": "warning",
+        "I1": "warning",
+        "V2": "error",
+        "V3": "error",
+    }
 
 
 def test_erc_catches_missing_value_and_invalid_source_values():
@@ -545,3 +573,19 @@ def test_compiler_escapes_ngspice_gnd_alias_on_non_ground_nets():
         tokens = line.split()
         assert tokens[1].lower() != "gnd"
         assert tokens[2].lower() != "gnd"
+
+
+@pytest.mark.parametrize("bad_refdes", ["R1\nV9 in 0 DC 99", "R1 bad", "R1-a", "R1;x"])
+def test_compiler_rejects_invalid_refdes_characters(bad_refdes: str):
+    ir = CircuitIR(
+        image_size=(1024, 1024),
+        components=[
+            _part("V1", ComponentType.VDC, [("pos", "in"), ("neg", "0")], dc_value_si=5.0),
+            _part("R1", ComponentType.RESISTOR, [("p0", "in"), ("p1", "0")], value_si=1000.0),
+            _part("G1", ComponentType.GND, [("p0", "0")]),
+        ],
+        nets=[NetNode(id="0", is_ground=True), NetNode(id="in")],
+    )
+    ir.components[1].refdes = bad_refdes
+    with pytest.raises(ValueError, match="invalid characters"):
+        SpiceNetlistCompiler().compile(ir, AnalysisMode.OP)

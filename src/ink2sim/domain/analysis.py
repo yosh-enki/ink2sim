@@ -27,7 +27,12 @@ class AcSweepConfig(BaseModel):
 
 
 class DcOpResult(BaseModel):
-    """Real DC operating-point solution extracted from ngspice."""
+    """Real DC operating-point solution extracted from ngspice.
+
+    ``node_voltages`` is keyed by original IR net ID; ``branch_currents`` and
+    ``element_powers`` are keyed by canonical ``comp.refdes`` (mapped back to
+    original ``comp.id`` via ``SimulationResult.refdes_to_id``).
+    """
 
     node_voltages: dict[str, float] = Field(default_factory=dict)
     branch_currents: dict[str, float] = Field(default_factory=dict)
@@ -43,7 +48,12 @@ class AcTrace(BaseModel):
 
 
 class AcSweepResult(BaseModel):
-    """Complex AC sweep traces indexed by original IR net ID and component ID."""
+    """Complex AC sweep traces keyed by original IR net ID and canonical ``comp.refdes``.
+
+    ``node_traces`` is keyed by original IR net ID; ``branch_traces`` is keyed by
+    canonical ``comp.refdes`` (mapped back to original ``comp.id`` via
+    ``SimulationResult.refdes_to_id``).
+    """
 
     freq_hz: list[float] = Field(default_factory=list)
     node_traces: dict[str, AcTrace] = Field(default_factory=dict)
@@ -61,6 +71,7 @@ class SimulationResult(BaseModel):
     ngspice_log: str = ""
     error_code: str | None = None
     injected_bleed_nodes: list[str] = Field(default_factory=list)
+    refdes_to_id: dict[str, str] = Field(default_factory=dict)
     elapsed_ms: float = 0.0
 
 

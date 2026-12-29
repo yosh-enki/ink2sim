@@ -600,3 +600,24 @@ def test_compare_dc_op_allows_renamed_and_pin_swapped_resistor_but_rejects_flipp
         )
         is False
     )
+
+
+def test_compare_dc_op_rejects_empty_gt_and_ac_guards_overflow():
+    assert compare_dc_op(DcOpResult(), DcOpResult(), rel_tol=0.01) is False
+    assert (
+        compare_dc_op(DcOpResult(node_voltages={"out": 5.0}), DcOpResult(), rel_tol=0.01) is False
+    )
+
+    overflow_ac = AcSweepResult(
+        freq_hz=[100.0],
+        node_traces={"out": AcTrace(mag_db=[10_000.0], phase_deg=[0.0])},
+    )
+    assert (
+        compare_ac_sweep(
+            overflow_ac,
+            overflow_ac,
+            rel_tol=0.01,
+            allow_180_phase_flip=False,
+        )
+        is False
+    )

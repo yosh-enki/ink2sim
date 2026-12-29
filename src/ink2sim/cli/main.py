@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 from pathlib import Path
 from typing import Annotated
 
@@ -97,9 +98,15 @@ def simulate(
     if not ir_json.exists():
         typer.echo(f"CircuitIR file not found: {ir_json}", err=True)
         raise typer.Exit(code=2)
+    if not math.isfinite(timeout) or timeout <= 0.0:
+        typer.echo(
+            f"Invalid --timeout '{timeout}'; expected a finite number > 0.",
+            err=True,
+        )
+        raise typer.Exit(code=2)
     try:
         circuit_ir = CircuitIR.model_validate_json(ir_json.read_text(encoding="utf-8"))
-    except (OSError, ValidationError, ValueError) as exc:
+    except (OSError, ValueError) as exc:
         typer.echo(f"Invalid CircuitIR JSON '{ir_json}': {exc}", err=True)
         raise typer.Exit(code=2) from exc
 
@@ -109,13 +116,17 @@ def simulate(
         pts_per_decade=pts_per_decade,
     )
     runner = NgspiceRunner(timeout_s=timeout)
-    result = runner.simulate(
-        circuit_ir,
-        analysis_mode=analysis,
-        ac_config=ac_config,
-        bleed_floating_ac=bleed_floating_ac,
-    )
-    _write_or_echo(result.model_dump_json(indent=2), out)
+    try:
+        result = runner.simulate(
+            circuit_ir,
+            analysis_mode=analysis,
+            ac_config=ac_config,
+            bleed_floating_ac=bleed_floating_ac,
+        )
+        _write_or_echo(result.model_dump_json(indent=2), out)
+    except (OSError, ValueError, RuntimeError) as exc:
+        typer.echo(f"Simulation failed: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
     if not result.converged:
         raise typer.Exit(code=1)
 
@@ -241,10 +252,13 @@ def evaluate(
     eval_runner = FiveLevelEvalRunner(use_oracle_perception=oracle, config=cfg)
     try:
         result = eval_runner.evaluate_manifest(manifest_path)
+        _write_or_echo(json.dumps(result, indent=2), report_path)
+    except (OSError, ValueError) as exc:
+        typer.echo(f"Evaluation input error: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
     except RuntimeError as exc:
         typer.echo(str(exc), err=True)
         raise typer.Exit(code=1) from exc
-    _write_or_echo(json.dumps(result, indent=2), report_path)
 
 
 @app.command()

@@ -524,10 +524,15 @@ class StaticPhysicsErcValidator:
                 n0 = bound_by_slot.get(spec.pin_slots[0])
                 n1 = bound_by_slot.get(spec.pin_slots[1])
                 if n0 is not None and n1 is not None and n0 == n1:
+                    severity = (
+                        "error"
+                        if comp.type in {ComponentType.VDC, ComponentType.VAC}
+                        else "warning"
+                    )
                     diagnostics.append(
                         ErcDiagnostic(
                             code="SELF_SHORTED_COMPONENT",
-                            severity="error",
+                            severity=severity,
                             message=(
                                 f"Component {comp.refdes} ({comp.type.value}) has both pins "
                                 f"shorted to net '{n0}'."

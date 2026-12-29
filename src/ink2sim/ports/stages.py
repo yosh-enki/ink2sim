@@ -96,7 +96,12 @@ class OcrPort(Protocol):
 
 @runtime_checkable
 class AssociatorPort(Protocol):
-    """Parses engineering values and binds OCR detections to CircuitIR components."""
+    """Associates OCR texts to component indices.
+
+    Signature: ``(components: list[RawDetection], texts: list[TextDetection])``
+    -> ``tuple[dict[int, list[TextDetection]], list[TextDetection]]`` mapping
+    component indices to bound texts alongside unassigned texts.
+    """
 
     def associate(
         self,

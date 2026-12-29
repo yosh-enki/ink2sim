@@ -348,7 +348,8 @@ class FiveLevelEvalRunner:
                             f"Wire mask referenced in manifest not found: {wire_mask_path}"
                         )
                     pred_wire = sample_orch.wire_segmenter.extract_wires(norm).binary_mask
-                    gt_mask_u8 = np.asarray(Image.open(wire_mask_path).convert("L"), dtype=np.uint8)
+                    with Image.open(wire_mask_path) as mask_img:
+                        gt_mask_u8 = np.asarray(mask_img.convert("L"), dtype=np.uint8)
                     if gt_mask_u8.shape != pred_wire.shape:
                         gt_mask_u8 = cv2.resize(
                             gt_mask_u8,
