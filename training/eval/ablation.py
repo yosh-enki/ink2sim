@@ -148,7 +148,7 @@ def _evaluate_port_head_contingency(
                 continue
             oks = float(raw_oks)
             real_camera_evaluated += 1
-            if oks < threshold:
+            if not math.isfinite(oks) or oks < threshold:
                 triggered_splits.append(
                     {
                         "dataset": dataset_name,
@@ -162,14 +162,21 @@ def _evaluate_port_head_contingency(
     recommendation: str | None = None
     if triggered:
         split_list = ", ".join(
-            f"{item['dataset']}/{item['run']} ({item['mean_port_oks']:.3f} < {threshold:.3f})"
+            (
+                f"{item['dataset']}/{item['run']} ({item['mean_port_oks']:.3f} < {threshold:.3f})"
+                if math.isfinite(item["mean_port_oks"])
+                else (
+                    f"{item['dataset']}/{item['run']} "
+                    f"({item['mean_port_oks']}, non-finite; threshold {threshold:.3f})"
+                )
+            )
             for item in triggered_splits
         )
         recommendation = (
             "Real-camera Level-1 mean_port_oks fell below the contingency threshold "
-            f"({threshold:.3f}) on: {split_list}. Train and register the decoupled "
-            "CropPortHeadRefiner (training/models/port_heatmap.py) in models/manifest.yaml "
-            "under `port_head` and re-run this ablation suite."
+            f"({threshold:.3f}) or was non-finite on: {split_list}. Train and register the "
+            "decoupled CropPortHeadRefiner (training/models/port_heatmap.py) in "
+            "models/manifest.yaml under `port_head` and re-run this ablation suite."
         )
 
     return {
@@ -245,15 +252,25 @@ def render_ablation_markdown(report: dict[str, Any]) -> str:
     # CropPortHeadRefiner contingency banner.
     lines.extend(["## Port-Head Contingency Status", ""])
     if contingency.get("triggered"):
+        triggered_items = contingency.get("triggered_splits") or []
+        has_non_finite = any(
+            not math.isfinite(float(item["mean_port_oks"])) for item in triggered_items
+        )
+        reason = (
+            f"real-camera `mean_port_oks < {threshold:.3f}` or non-finite"
+            if has_non_finite
+            else f"real-camera `mean_port_oks < {threshold:.3f}`"
+        )
         lines.append(
-            f"> **WARNING — CONTINGENCY TRIGGERED:** `CropPortHeadRefiner` recommended "
-            f"(real-camera `mean_port_oks < {threshold:.3f}`)."
+            f"> **WARNING — CONTINGENCY TRIGGERED:** `CropPortHeadRefiner` recommended ({reason})."
         )
         lines.append(">")
-        for item in contingency.get("triggered_splits") or []:
+        for item in triggered_items:
+            oks_val = float(item["mean_port_oks"])
+            oks_str = f"{oks_val:.3f}" if math.isfinite(oks_val) else _fmt_metric(oks_val)
             lines.append(
                 f"> - `{item['dataset']}` / `{item['run']}`: "
-                f"`mean_port_oks = {float(item['mean_port_oks']):.3f}` "
+                f"`mean_port_oks = {oks_str}` "
                 f"(threshold `{threshold:.3f}`)"
             )
         lines.append(">")
@@ -608,7 +625,9 @@ def run_ablation_suite(
     report: dict[str, Any] = {
         "schema_version": "1.0",
         "use_oracle_perception": use_oracle_perception,
-        "models_dir": str(models_dir) if models_dir is not None else None,
+        "models_dir": (
+            None if use_oracle_perception or models_dir is None else str(models_dir)
+        ),
         "manifest_version": manifest_version,
         "port_oks_contingency_threshold": float(port_oks_contingency_threshold),
         "matrix": [asdict(spec) for spec in matrix],

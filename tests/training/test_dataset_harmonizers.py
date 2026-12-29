@@ -724,3 +724,139 @@ def test_synthetic_degraded_preserves_all_detections_texts_and_visible_keypoints
             assert len(d_comp.sketch_geometry.port_coords) == len(
                 c_comp.sketch_geometry.port_coords
             )
+
+
+def test_circuit1k_spice_value_parser_milli_vs_meg_and_title_card(tmp_path: Path) -> None:
+    from training.datasets.circuit1k import _parse_dc_netlist_ir, _parse_spice_value
+
+    expected_values = [
+        ("10M", 0.01),
+        ("10m", 0.01),
+        ("2.2MEG", 2.2e6),
+        ("2.2megohm", 2.2e6),
+        ("2f", 2e-15),
+        ("3pF", 3e-12),
+        ("4n", 4e-9),
+        ("5uF", 5e-6),
+        ("6k", 6e3),
+        ("7G", 7e9),
+        ("8T", 8e12),
+        ("10mil", 25.4e-5),
+        ("1e3", 1e3),
+        ("4.7e-6", 4.7e-6),
+        ("100ohm", 100.0),
+        ("5V", 5.0),
+        ("20mA", 0.02),
+        ("2.2mH", 2.2e-3),
+        ("1kHz", 1e3),
+    ]
+    for token, expected in expected_values:
+        val, raw = _parse_spice_value(token)
+        assert raw == token
+        assert val == pytest.approx(expected), f"{token}: got {val}, expected {expected}"
+
+    title_cir = tmp_path / "title_card.cir"
+    title_cir.write_text(
+        "Simple divider\n"
+        "V1 in 0 5V\n"
+        "R1 in out 10M\n"
+        "R2 out 0 2.2MEG\n"
+        ".op\n"
+        ".end\n",
+        encoding="utf-8",
+    )
+    ir = _parse_dc_netlist_ir(title_cir, (400, 300))
+    assert ir is not None
+    by_ref = {c.refdes: c for c in ir.components}
+    assert set(by_ref) == {"V1", "R1", "R2"}
+    assert by_ref["R1"].params.value_si == pytest.approx(0.01)
+    assert by_ref["R2"].params.value_si == pytest.approx(2.2e6)
+
+    four_word_title_cir = tmp_path / "four_word_title.cir"
+    four_word_title_cir.write_text(
+        "Voltage Divider Test Circuit\n"
+        "V1 in 0 5V\n"
+        "R1 in 0 10k\n"
+        ".end\n",
+        encoding="utf-8",
+    )
+    ir_4 = _parse_dc_netlist_ir(four_word_title_cir, (400, 300))
+    assert ir_4 is not None
+    assert [c.refdes for c in ir_4.components] == ["V1", "R1"]
+
+    for bad_name, bad_line in (
+        ("diode_first.cir", "D1 out 0 1N4148"),
+        ("bjt_first.cir", "Q1 c b e 2N2222"),
+        ("mos_first.cir", "M1 d g s b NMOS"),
+        ("subckt_first.cir", "X1 a b SUB"),
+    ):
+        bad_path = tmp_path / bad_name
+        bad_path.write_text(f"{bad_line}\nV1 in 0 5V\nR1 in 0 10k\n.end\n", encoding="utf-8")
+        assert _parse_dc_netlist_ir(bad_path, (400, 300)) is None
+
+    diode_after_title = tmp_path / "diode_after_title.cir"
+    diode_after_title.write_text(
+        "Simple divider\nV1 in 0 5V\nD1 out 0 1N4148\n.end\n", encoding="utf-8"
+    )
+    assert _parse_dc_netlist_ir(diode_after_title, (400, 300)) is None
+
+
+def test_digitize_hcd_coco_writer_id_and_backslash_csv_norm(tmp_path: Path) -> None:
+    coco_root = tmp_path / "dhcd_coco"
+    _write_rgb(coco_root / "images" / "sample_a.png", width=320, height=240)
+    (coco_root / "coco.json").write_text(
+        json.dumps(
+            {
+                "images": [{"id": 1, "file_name": "images/sample_a.png", "writer_id": "w42"}],
+                "categories": [{"id": 1, "name": "resistor"}],
+                "annotations": [
+                    {"id": 10, "image_id": 1, "category_id": 1, "bbox": [10, 20, 80, 40]}
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    coco_samples = harmonize_digitize_hcd(coco_root, seed=42)
+    assert len(coco_samples) == 1
+    assert coco_samples[0].drafter_id == "digitize_hcd:w42"
+
+    bs_root = tmp_path / "dhcd_backslash"
+    _write_rgb(bs_root / "images" / "sub" / "vol_001_01.png", width=640, height=480)
+    with (bs_root / "annotations.csv").open("w", encoding="utf-8", newline="") as fh:
+        writer = csv.writer(fh)
+        writer.writerow(["image", "volunteer_id", "label", "xmin", "ymin", "xmax", "ymax"])
+        writer.writerow(["images/sub/vol_001_01.png", "1", "resistor", 100, 100, 200, 150])
+    with (bs_root / "ocr.csv").open("w", encoding="utf-8", newline="") as fh:
+        writer = csv.writer(fh)
+        writer.writerow(["image", "text", "xmin", "ymin", "xmax", "ymax"])
+        writer.writerow([r"images\sub\vol_001_01.png", "2.2kΩ", 110, 60, 180, 90])
+    bs_samples = harmonize_digitize_hcd(bs_root, seed=42)
+    assert len(bs_samples) == 1
+    assert [t.raw_text for t in bs_samples[0].texts] == ["2.2kΩ"]
+
+
+def test_prepare_all_rejects_negative_synthetic_counts_unconditionally(tmp_path: Path) -> None:
+    from training.datasets.prepare_all import prepare_all
+
+    with pytest.raises(ValueError, match="synthetic_train"):
+        prepare_all(
+            tmp_path / "out_neg_train",
+            synthetic_train=-1,
+            synthetic_val=0,
+            synthetic_test=0,
+        )
+    with pytest.raises(ValueError, match="synthetic_val"):
+        prepare_all(
+            tmp_path / "out_neg_val",
+            synthetic_train=0,
+            synthetic_val=-2,
+            synthetic_test=0,
+        )
+    with pytest.raises(ValueError, match="synthetic_test"):
+        prepare_all(
+            tmp_path / "out_neg_test",
+            synthetic_train=0,
+            synthetic_val=0,
+            synthetic_test=-3,
+        )
+

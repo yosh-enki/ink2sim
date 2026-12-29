@@ -131,6 +131,7 @@ charset:
   - "∠"
   - "("
   - ")"
+  - " "
 
 training_info:
   target_gpu: "L4"

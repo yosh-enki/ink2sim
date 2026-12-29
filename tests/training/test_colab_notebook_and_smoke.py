@@ -76,6 +76,13 @@ def test_colab_notebook_is_valid_nbformat_with_syntax_clean_python_cells():
     assert "/content/ink2sim_work/models_bundle" not in bundle_cell
     assert "/content/ink2sim_models_bundle.tar.gz" not in bundle_cell
 
+    full_text = NOTEBOOK_PATH.read_text(encoding="utf-8")
+    assert "74-char" in full_text
+    assert "74-Char" in full_text
+    assert "73-char" not in full_text
+    assert 'os.environ.get(\\"INK2SIM_REPO_BRANCH\\", \\"main\\")' in full_text
+    assert "2026-12-29-milestone-2-ml-dl-pipeline" not in full_text
+
 
 def test_local_smoke_train_runs_end_to_end_and_produces_verified_bundle(tmp_path: Path):
     from training.smoke_train_local import run_local_smoke_train

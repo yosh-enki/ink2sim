@@ -374,7 +374,11 @@ def _parse_records_from_json(raw_dir: Path, json_path: Path) -> list[dict[str, A
                 anns.append(item)
             rec: dict[str, Any] = {
                 "image": img_entry.get("file_name") or img_entry.get("image"),
-                "volunteer_id": img_entry.get("volunteer_id") or img_entry.get("drafter_id"),
+                "volunteer_id": (
+                    img_entry.get("volunteer_id")
+                    or img_entry.get("drafter_id")
+                    or img_entry.get("writer_id")
+                ),
                 "annotations": anns,
             }
             for key in ("texts", "ocr", "wire_mask"):
@@ -422,7 +426,7 @@ def _parse_records_from_csv(raw_dir: Path, csv_path: Path) -> list[dict[str, Any
             rec["annotations"].append(ann)
 
     def _norm_ref(ref: str) -> str:
-        return Path(ref).as_posix().lstrip("./")
+        return Path(ref.replace("\\", "/")).as_posix().lstrip("./")
 
     by_norm: dict[str, str] = {_norm_ref(k): k for k in grouped}
     by_name: dict[str, list[str]] = defaultdict(list)

@@ -24,7 +24,7 @@ Trains, exports (opset-17 single-file ONNX), FP32-parity-checks, and packages th
 1. **Detector + Terminal Keypoints:** `YOLO26s-Pose` (`imgsz=1024`, `kpt_shape=[4, 3]`,
    NMS-Free `end2end_pose`, 12 closed-taxonomy classes, **AGPL-3.0-only**).
 2. **Wire Stroke Segmenter:** `U-Net++` (`mobilenet_v3_large`, `tile_size=256`, BCE+Dice, **MIT**).
-3. **Engineering OCR:** `PARSeq` ViT (`vit_tiny_patch16_224`, `32x128`, 73-char engineering
+3. **Engineering OCR:** `PARSeq` ViT (`vit_tiny_patch16_224`, `32x128`, 74-char engineering
    charset, **Apache-2.0**).
 4. **Optional Contingency:** `CropPortHead` (`mobilenetv3_large_100`, `320x320` -> `80x80`
    heatmaps) if real-camera Port `OKS < 0.75`.
@@ -45,7 +45,7 @@ import subprocess
 from pathlib import Path
 
 REPO_URL = os.environ.get("INK2SIM_REPO_URL", "https://github.com/yosh-enki/ink2sim.git")
-REPO_BRANCH = os.environ.get("INK2SIM_REPO_BRANCH", "2026-12-29-milestone-2-ml-dl-pipeline")
+REPO_BRANCH = os.environ.get("INK2SIM_REPO_BRANCH", "main")
 REPO_DIR = Path(os.environ.get("INK2SIM_REPO_DIR", "/content/ink2sim"))
 
 !nvidia-smi
@@ -273,7 +273,7 @@ print("U-Net++ ONNX parity:", asdict(unet_parity))
 assert unet_parity.passed, f"U-Net++ ONNX parity failed: {unet_parity}" """.rstrip()
         ),
         new_markdown_cell(
-            """## 6. Train & Export `PARSeq` Engineering OCR (`32x128`, 73-Char Charset)
+            """## 6. Train & Export `PARSeq` Engineering OCR (`32x128`, 74-Char Charset)
 
 Trains `ParseqEngineeringModel` (`vit_tiny_patch16_224` encoder + leakage-free two-stream permuted
 AR decoder), exports static single-pass opset-17 ONNX, and verifies FP32 parity

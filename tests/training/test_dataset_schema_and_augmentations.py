@@ -392,6 +392,26 @@ def test_export_unet_ocr_and_eval_manifest_layouts(tmp_path: Path) -> None:
     assert custom_json.is_file()
 
 
+def test_export_ocr_crops_accepts_space_and_flags_non_charset_whitespace(tmp_path: Path) -> None:
+    img = _write_dummy_rgb(tmp_path / "ocr_ws.png", width=200, height=120)
+    sample = _make_sample(
+        "s_ws",
+        "train",
+        img,
+        drafter_id="syn:ws",
+        template_id="tpl_ws",
+        image_size=(200, 120),
+        texts=[
+            TextDetection(raw_text="1V AC", bbox=(10.0, 10.0, 100.0, 40.0), confidence=0.99),
+            TextDetection(raw_text="5V\tDC", bbox=(10.0, 50.0, 100.0, 80.0), confidence=0.99),
+        ],
+    )
+    ocr_manifest_path = export_ocr_crops_dataset([sample], tmp_path / "ocr_ws")
+    ocr_data = json.loads(ocr_manifest_path.read_text(encoding="utf-8"))
+    assert " " not in ocr_data["out_of_charset_chars"]
+    assert "\t" in ocr_data["out_of_charset_chars"]
+
+
 def test_camera_degradation_preserves_geometry_alignment() -> None:
     h, w = 360, 480
     image_rgb = np.full((h, w, 3), 252, dtype=np.uint8)

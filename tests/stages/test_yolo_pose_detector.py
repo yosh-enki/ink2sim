@@ -330,6 +330,40 @@ def test_raw_pose_format_applies_class_aware_nms() -> None:
     assert dets[1].confidence == pytest.approx(0.78, abs=1e-5)
 
 
+def test_raw_pose_mixed_nan_class_scores_keeps_valid_class_and_drops_all_nan_row() -> None:
+    rgb = np.full((1024, 1024, 3), 255, dtype=np.uint8)
+    raw = np.zeros((1, 4 + 12 + 12, 2), dtype=np.float32)
+
+    r_id = REGISTRY[ComponentType.RESISTOR].class_id
+    vdc_id = REGISTRY[ComponentType.VDC].class_id
+
+    # Anchor 0: NaN on resistor score, valid 0.95 on VDC -> must keep VDC.
+    raw[0, :4, 0] = [300.0, 300.0, 100.0, 80.0]
+    raw[0, 4 + r_id, 0] = np.nan
+    raw[0, 4 + vdc_id, 0] = 0.95
+    raw[0, 16:22, 0] = [250.0, 300.0, 0.9, 350.0, 300.0, 0.9]
+
+    # Anchor 1: all class scores NaN -> must be dropped cleanly.
+    raw[0, :4, 1] = [600.0, 600.0, 100.0, 80.0]
+    raw[0, 4 : 4 + 12, 1] = np.nan
+
+    model_bytes = _build_constant_output_onnx_bytes(raw, input_shape=[1, 3, 1024, 1024])
+    detector = YoloPoseDetector(
+        session=_make_ort_session(model_bytes),
+        imgsz=1024,
+        conf_threshold=0.25,
+        iou_threshold=0.45,
+        kpt_threshold=0.3,
+        output_format="raw_pose",
+    )
+
+    dets = detector.detect(_make_normalized_image(rgb))
+    assert len(dets) == 1
+    assert dets[0].type == ComponentType.VDC
+    assert dets[0].confidence == pytest.approx(0.95, abs=1e-5)
+
+
+
 def test_unknown_class_id_raises_value_error() -> None:
     rgb = np.full((512, 512, 3), 255, dtype=np.uint8)
     preds = np.zeros((1, 1, 18), dtype=np.float32)

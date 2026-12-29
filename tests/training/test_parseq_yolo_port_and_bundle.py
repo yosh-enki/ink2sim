@@ -668,3 +668,27 @@ def test_export_yolo_pose_onnx_rejects_wrong_nc_or_kpt_shape(tmp_path: Path) -> 
     with pytest.raises(ValueError, match="kpt_shape="):
         export_yolo_pose_onnx(wrong_kpt_pt, tmp_path / "out_kpt.onnx", imgsz=128)
 
+
+def test_parseq_ac_space_label_round_trips_into_grammar() -> None:
+    pytest.importorskip("torch")
+    pytest.importorskip("timm")
+    from training.models.parseq_ocr import EOS_ID, VOCAB_SIZE, encode_text
+
+    from ink2sim.stages.association.grammar import parse_engineering_label
+    from ink2sim.stages.ocr.parseq_ocr import decode_parseq_logits
+
+    assert " " in ENGINEERING_CHARSET
+    for label, comp_type, expected_ac_mag in (
+        ("1V AC", ComponentType.VAC, 1.0),
+        ("10mA AC", ComponentType.IAC, 0.01),
+    ):
+        token_ids = encode_text(label, max_len=24, charset=ENGINEERING_CHARSET)
+        logits = np.full((1, len(token_ids), VOCAB_SIZE), -10.0, dtype=np.float32)
+        for pos, tok in enumerate(token_ids):
+            logits[0, pos, tok] = 10.0
+        decoded_text, _conf = decode_parseq_logits(logits, ENGINEERING_CHARSET, eos_id=EOS_ID)[0]
+        assert decoded_text == label
+        parsed = parse_engineering_label(decoded_text, component_hint=comp_type)
+        assert parsed.ac_mag_si == pytest.approx(expected_ac_mag)
+
+

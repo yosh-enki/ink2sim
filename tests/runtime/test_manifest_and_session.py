@@ -119,8 +119,9 @@ def test_manifest_validates_checksums_and_exact_class_order(tmp_path: Path):
     mpath = _write_dummy_bundle(tmp_path)
     manifest = ModelManifest.from_yaml(mpath)
     manifest.verify_checksums(tmp_path)
-    assert len(ENGINEERING_CHARSET) == 73
-    assert len(set(ENGINEERING_CHARSET)) == 73
+    assert len(ENGINEERING_CHARSET) == 74
+    assert len(set(ENGINEERING_CHARSET)) == 74
+    assert " " in ENGINEERING_CHARSET
     assert "Ω" in ENGINEERING_CHARSET and "µ" in ENGINEERING_CHARSET
     assert manifest.port_head is None
     assert manifest.training_info == {}
@@ -153,6 +154,12 @@ def test_manifest_rejects_tampered_checksum_missing_file_and_drifted_class_order
     mpath_cls = _write_dummy_bundle(tmp_path / "c", bad_classes=True)
     with pytest.raises(ValueError, match="class_names"):
         ModelManifest.from_yaml(mpath_cls)
+
+    # Trailing newline must not pass SHA-256 regex validation.
+    raw_bad_sha = yaml.safe_load(mpath_tamper.read_text(encoding="utf-8"))
+    raw_bad_sha["wire_seg"]["sha256"] = raw_bad_sha["wire_seg"]["sha256"] + "\n"
+    with pytest.raises(ValueError, match="SHA-256"):
+        ModelManifest.model_validate(raw_bad_sha)
 
 
 def test_provider_selection_prefers_cuda_and_falls_back_to_cpu():

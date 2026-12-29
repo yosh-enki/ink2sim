@@ -27,10 +27,11 @@ ENGINEERING_CHARSET: tuple[str, ...] = (
     "∠",
     "(",
     ")",
+    " ",
 )
 
 _EXPECTED_CLASS_NAMES: list[str] = [CLASS_ID_TO_TYPE[i].value for i in range(12)]
-_SHA256_RE = re.compile(r"^[0-9a-fA-F]{64}$")
+_SHA256_RE = re.compile(r"\A[0-9a-fA-F]{64}\Z")
 
 
 class ModelIntegrityError(RuntimeError):
@@ -65,7 +66,7 @@ class ModelArtifactSpec(BaseModel):
     @field_validator("sha256")
     @classmethod
     def _validate_sha256(cls, value: str) -> str:
-        if not _SHA256_RE.match(value):
+        if not _SHA256_RE.fullmatch(value):
             raise ValueError(f"Expected 64-character hex SHA-256 digest, got {value!r}.")
         return value.lower()
 

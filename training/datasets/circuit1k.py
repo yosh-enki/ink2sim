@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import csv
 import json
+import math
 import random
+import re
 from collections import defaultdict
 from pathlib import Path
 from typing import Any
@@ -23,7 +25,6 @@ from ink2sim.domain.ir import (
 )
 from ink2sim.domain.registry import REGISTRY, ComponentType
 from ink2sim.ports.stages import RawDetection
-from ink2sim.stages.association.grammar import parse_engineering_label
 from training.datasets.schema import (
     HarmonizedSample,
     SplitName,
@@ -47,6 +48,25 @@ _SPICE_PREFIX_TO_TYPE: dict[str, ComponentType] = {
     "V": ComponentType.VDC,
     "I": ComponentType.IDC,
 }
+_SPICE_MULTIPLIERS: dict[str, float] = {
+    "f": 1e-15,
+    "p": 1e-12,
+    "n": 1e-9,
+    "u": 1e-6,
+    "m": 1e-3,
+    "k": 1e3,
+    "meg": 1e6,
+    "g": 1e9,
+    "t": 1e12,
+    "mil": 25.4e-6,
+}
+_SPICE_VALUE_RE = re.compile(
+    r"^(?P<num>[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)"
+    r"(?P<mult>meg|mil|[fpnumkgt])?"
+    r"(?P<unit>ohms?|hz|[vafh])?$",
+    re.IGNORECASE,
+)
+_SPICE_REFDES_LIKE_RE = re.compile(r"^[A-Za-z][0-9_]")
 
 
 def _load_class_names(raw_dir: Path) -> list[str]:
@@ -247,15 +267,36 @@ def _load_ocr_annotations(raw_dir: Path) -> tuple[dict[str, list[TextDetection]]
     return by_key, found_any_file
 
 
-def _parse_spice_value(token: str, comp_type: ComponentType) -> tuple[float | None, str]:
+def _parse_spice_value(token: str) -> tuple[float | None, str]:
     cleaned = token.strip()
-    parsed = parse_engineering_label(cleaned, component_hint=comp_type)
-    if parsed.value_si is not None:
-        return parsed.value_si, cleaned
-    try:
-        return float(cleaned), cleaned
-    except ValueError:
+    match = _SPICE_VALUE_RE.fullmatch(cleaned)
+    if match is None:
         return None, cleaned
+    base = float(match.group("num"))
+    mult_str = match.group("mult")
+    mult = _SPICE_MULTIPLIERS[mult_str.lower()] if mult_str is not None else 1.0
+    value = base * mult
+    if not math.isfinite(value):
+        return None, cleaned
+    return value, cleaned
+
+
+def _select_spice_value_token(val_tokens: list[str]) -> str:
+    if val_tokens[0].upper() == "DC" and len(val_tokens) >= 2:
+        return val_tokens[1]
+    return val_tokens[0]
+
+
+def _is_spice_element_line(tokens: list[str]) -> bool:
+    if len(tokens) < 4:
+        return False
+    refdes = tokens[0]
+    if _SPICE_REFDES_LIKE_RE.match(refdes):
+        return True
+    if refdes[0].upper() in _SPICE_PREFIX_TO_TYPE:
+        val_si, _ = _parse_spice_value(_select_spice_value_token(tokens[3:]))
+        return val_si is not None
+    return False
 
 
 def _find_netlist(raw_dir: Path, img_path: Path) -> Path | None:
@@ -273,7 +314,7 @@ def _parse_dc_netlist_ir(netlist_path: Path, image_size: tuple[int, int]) -> Cir
     components: list[ComponentNode] = []
     nets_seen: dict[str, bool] = {}
 
-    for raw_line in netlist_path.read_text(encoding="utf-8").splitlines():
+    for line_idx, raw_line in enumerate(netlist_path.read_text(encoding="utf-8").splitlines()):
         line = raw_line.strip()
         if not line or line.startswith("*") or line.startswith(";"):
             continue
@@ -283,6 +324,9 @@ def _parse_dc_netlist_ir(netlist_path: Path, image_size: tuple[int, int]) -> Cir
                 return None
             continue
         tokens = line.split()
+        if line_idx == 0 and not _is_spice_element_line(tokens):
+            # Standard SPICE title card on line 1.
+            continue
         if len(tokens) < 4:
             return None
         refdes = tokens[0]
@@ -296,12 +340,8 @@ def _parse_dc_netlist_ir(netlist_path: Path, image_size: tuple[int, int]) -> Cir
         nets_seen[n1] = nets_seen.get(n1, False) or (n1 == "0")
         nets_seen[n2] = nets_seen.get(n2, False) or (n2 == "0")
 
-        val_tokens = tokens[3:]
-        if val_tokens[0].upper() == "DC" and len(val_tokens) >= 2:
-            val_tok = val_tokens[1]
-        else:
-            val_tok = val_tokens[0]
-        val_si, display_val = _parse_spice_value(val_tok, comp_type)
+        val_tok = _select_spice_value_token(tokens[3:])
+        val_si, display_val = _parse_spice_value(val_tok)
 
         spec = REGISTRY[comp_type]
         pins = [

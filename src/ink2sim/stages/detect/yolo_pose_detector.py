@@ -272,7 +272,8 @@ class YoloPoseDetector:
             return []
 
         cls_scores = preds[:, 4 : 4 + _NUM_CLASSES]
-        cls_ids = np.argmax(cls_scores, axis=1)
+        safe_cls_scores = np.where(np.isfinite(cls_scores), cls_scores, -np.inf)
+        cls_ids = np.argmax(safe_cls_scores, axis=1)
         scores = cls_scores[np.arange(preds.shape[0]), cls_ids]
         mask = np.isfinite(scores) & (scores >= self.conf_threshold)
         if not np.any(mask):

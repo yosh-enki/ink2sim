@@ -36,6 +36,14 @@ def prepare_all(
     degraded_ratio: float = 0.7,
 ) -> dict[str, Any]:
     """Harmonize all enabled datasets, enforce zero leakage, and export unified artifacts."""
+    for name, count in (
+        ("synthetic_train", synthetic_train),
+        ("synthetic_val", synthetic_val),
+        ("synthetic_test", synthetic_test),
+    ):
+        if count < 0:
+            raise ValueError(f"{name} must be non-negative, got {count}.")
+
     root = Path(out_dir)
     root.mkdir(parents=True, exist_ok=True)
 

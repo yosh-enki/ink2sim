@@ -536,8 +536,8 @@ def export_ocr_crops_dataset(samples: Sequence[HarmonizedSample], out_dir: Path)
             crop_path = out_path / rel_crop
             Image.fromarray(arr[cy1:cy2, cx1:cx2], mode="RGB").save(crop_path)
 
-            for ch in txt.raw_text:
-                if not ch.isspace() and ch not in _ENGINEERING_CHARSET_SET:
+            for ch in txt.raw_text.strip():
+                if ch not in _ENGINEERING_CHARSET_SET:
                     out_of_charset.add(ch)
 
             rows_by_split[sample.split].append(

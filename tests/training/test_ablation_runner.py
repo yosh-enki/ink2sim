@@ -477,3 +477,67 @@ def test_ablation_cli_parses_args_and_stays_torch_free(tmp_path: Path) -> None:
         check=False,
     )
     assert proc.returncode == 0, proc.stderr
+
+
+def test_ablation_report_flags_contingency_on_non_finite_port_oks(tmp_path: Path) -> None:
+    from training.eval.ablation import (
+        AblationRunSpec,
+        _evaluate_port_head_contingency,
+        render_ablation_markdown,
+        run_ablation_suite,
+    )
+
+    for bad_oks in (float("nan"), float("inf")):
+        report = {
+            "schema_version": "1.0",
+            "use_oracle_perception": False,
+            "models_dir": "models/",
+            "port_oks_contingency_threshold": 0.75,
+            "datasets": {
+                "cghd_test": {
+                    "manifest_path": "data/cghd_test/manifest.json",
+                    "n_total_samples": 10,
+                    "caveats": [],
+                    "runs": {
+                        "dl_hybrid_full": {
+                            "config": {
+                                "name": "dl_hybrid_full",
+                                "wire_mode": "unet",
+                                "crossing_mode": "180deg",
+                                "assoc_mode": "hungarian3",
+                            },
+                            **_fake_eval_result(
+                                manifest_path="data/cghd_test/manifest.json",
+                                mean_port_oks=bad_oks,
+                                n_total_samples=10,
+                            ),
+                        }
+                    },
+                }
+            },
+            "caveats_by_dataset": {"cghd_test": []},
+        }
+        contingency = _evaluate_port_head_contingency(report["datasets"], threshold=0.75)
+        assert contingency["triggered"] is True
+        assert contingency["real_camera_splits_evaluated"] == 1
+        assert "non-finite" in contingency["recommendation"]
+
+        md = render_ablation_markdown(report)
+        assert "> **OK:** All evaluated real-camera splits" not in md
+        assert "WARNING — CONTINGENCY TRIGGERED" in md
+        assert "non-finite" in md
+
+    # Oracle mode must record models_dir=None even when caller passes a path.
+    dummy_manifest = tmp_path / "syn.json"
+    dummy_manifest.write_text('{"samples": []}', encoding="utf-8")
+    json_path, _md_path = run_ablation_suite(
+        {"syn": dummy_manifest},
+        models_dir=tmp_path / "ignored_models",
+        use_oracle_perception=True,
+        out_dir=tmp_path / "oracle_report",
+        matrix=(AblationRunSpec("ip_only", "ip", "180deg", "hungarian3"),),
+    )
+    saved = json.loads(json_path.read_text(encoding="utf-8"))
+    assert saved["use_oracle_perception"] is True
+    assert saved["models_dir"] is None
+
