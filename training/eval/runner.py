@@ -25,8 +25,7 @@ from training.eval.metrics import (
     compute_cer_wer,
     compute_terminal_pair_prf1,
     compute_wire_iou,
-    find_bipartite_net_mapping,
-    is_bipartite_isomorphic,
+    find_bipartite_isomorphism,
 )
 from training.synthetic.generator import OracleDetectorAdapter, OracleOcrAdapter
 
@@ -167,6 +166,8 @@ def _compare_functional(
     rel_tol: float,
     allow_180_phase_flip: bool,
     net_mapping: dict[str, str] | None,
+    component_mapping: dict[str, str] | None = None,
+    unpolarized_refdes: set[str] | frozenset[str] | None = None,
 ) -> bool:
     if not sim_res.converged:
         return False
@@ -174,7 +175,14 @@ def _compare_functional(
     if gt_sim.dc_op is not None:
         if sim_res.dc_op is None:
             return False
-        if not compare_dc_op(sim_res.dc_op, gt_sim.dc_op, rel_tol=rel_tol, net_mapping=net_mapping):
+        if not compare_dc_op(
+            sim_res.dc_op,
+            gt_sim.dc_op,
+            rel_tol=rel_tol,
+            net_mapping=net_mapping,
+            component_mapping=component_mapping,
+            unpolarized_refdes=unpolarized_refdes,
+        ):
             return False
         checked = True
     if gt_sim.ac_sweep is not None:
@@ -205,33 +213,43 @@ class FiveLevelEvalRunner:
         self.use_oracle_perception = use_oracle_perception
         self.config = config
 
+    def _validate_runner_config(self) -> None:
+        if (
+            self.use_oracle_perception
+            and self.config is not None
+            and self.config.mode == "dl_hybrid"
+        ):
+            raise RuntimeError(
+                "Mode 'dl_hybrid' cannot run with --oracle / use_oracle_perception=True: "
+                "dl_hybrid requires Milestone 2 DL weights/adapters (U-Net++ / YOLO26s-Pose / "
+                "PARSeq). Use mode 'ip_baseline' for oracle evaluation."
+            )
+        if not self.use_oracle_perception and self.orchestrator is None:
+            raise RuntimeError(
+                "FiveLevelEvalRunner requires an orchestrator when use_oracle_perception=False "
+                "(Milestone 2 ONNX detector/OCR weights are not installed yet)."
+            )
+
     def _orchestrator_for_sample(
         self,
         gt_detections: list[RawDetection] | None,
         gt_texts: list[TextDetection] | None,
     ) -> PipelineOrchestrator:
+        self._validate_runner_config()
         if self.use_oracle_perception:
             return PipelineOrchestrator.from_ip_baseline(
                 detector=OracleDetectorAdapter(gt_detections or []),
                 ocr=OracleOcrAdapter(gt_texts or []),
                 config=self.config,
             )
-        if self.orchestrator is None:
-            raise RuntimeError(
-                "FiveLevelEvalRunner requires an orchestrator when use_oracle_perception=False "
-                "(Milestone 2 ONNX detector/OCR weights are not installed yet)."
-            )
+        assert self.orchestrator is not None
         return self.orchestrator
 
     def evaluate_manifest(
         self, manifest_path: Path, levels: set[int] | None = None
     ) -> dict[str, Any]:
         """Execute requested evaluation levels on every sample carrying required GT fields."""
-        if not self.use_oracle_perception and self.orchestrator is None:
-            raise RuntimeError(
-                "FiveLevelEvalRunner requires an orchestrator when use_oracle_perception=False "
-                "(Milestone 2 ONNX detector/OCR weights are not installed yet)."
-            )
+        self._validate_runner_config()
 
         path = Path(manifest_path)
         manifest = json.loads(path.read_text(encoding="utf-8"))
@@ -374,12 +392,17 @@ class FiveLevelEvalRunner:
                 l2_dc_path_valid.append(0.0 if _has_error(erc, {"NO_DC_PATH_TO_GROUND"}) else 1.0)
                 l2_ground_valid.append(0.0 if _has_error(erc, _GROUND_ERROR_CODES) else 1.0)
 
+            iso = None
             net_mapping: dict[str, str] | None = None
+            component_mapping: dict[str, str] | None = None
+            unpolarized_refdes: set[str] | None = None
             if gt_ir is not None and (3 in req_levels or 5 in req_levels):
-                net_mapping = find_bipartite_net_mapping(parse_res.circuit_ir, gt_ir)
+                iso = find_bipartite_isomorphism(parse_res.circuit_ir, gt_ir)
+                if iso is not None:
+                    net_mapping, component_mapping, unpolarized_refdes = iso
 
             if 3 in req_levels and gt_ir is not None:
-                l3_iso.append(1.0 if is_bipartite_isomorphic(parse_res.circuit_ir, gt_ir) else 0.0)
+                l3_iso.append(1.0 if iso is not None else 0.0)
                 tp = compute_terminal_pair_prf1(parse_res.circuit_ir, gt_ir)
                 l3_f1.append(tp["f1"])
                 l3_edits.append(tp["edit_count"])
@@ -403,6 +426,8 @@ class FiveLevelEvalRunner:
                         rel_tol=0.01,
                         allow_180_phase_flip=allow_flip,
                         net_mapping=net_mapping,
+                        component_mapping=component_mapping,
+                        unpolarized_refdes=unpolarized_refdes,
                     )
                     ok_5 = _compare_functional(
                         sim_res,
@@ -410,6 +435,8 @@ class FiveLevelEvalRunner:
                         rel_tol=0.05,
                         allow_180_phase_flip=allow_flip,
                         net_mapping=net_mapping,
+                        component_mapping=component_mapping,
+                        unpolarized_refdes=unpolarized_refdes,
                     )
                     l5_tol1.append(1.0 if ok_1 else 0.0)
                     l5_tol5.append(1.0 if ok_5 else 0.0)

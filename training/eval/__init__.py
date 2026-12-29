@@ -7,6 +7,7 @@ from training.eval.metrics import (
     compute_cer_wer,
     compute_terminal_pair_prf1,
     compute_wire_iou,
+    find_bipartite_isomorphism,
     find_bipartite_net_mapping,
     is_bipartite_isomorphic,
 )
@@ -20,6 +21,7 @@ __all__ = [
     "compute_cer_wer",
     "compute_terminal_pair_prf1",
     "compute_wire_iou",
+    "find_bipartite_isomorphism",
     "find_bipartite_net_mapping",
     "is_bipartite_isomorphic",
 ]

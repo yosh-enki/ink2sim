@@ -15,6 +15,7 @@ from training.eval.metrics import (
     compute_cer_wer,
     compute_terminal_pair_prf1,
     compute_wire_iou,
+    find_bipartite_isomorphism,
     find_bipartite_net_mapping,
     is_bipartite_isomorphic,
 )
@@ -34,6 +35,7 @@ from ink2sim.domain.ir import (
     SketchGeometry,
 )
 from ink2sim.domain.registry import ComponentType
+from ink2sim.pipeline.config import PipelineConfig
 from ink2sim.ports.stages import RawDetection
 from ink2sim.stages.spice.ngspice_runner import NgspiceRunner
 
@@ -395,3 +397,206 @@ def test_cli_eval_command_runs_with_oracle_and_refuses_without_weights(tmp_path:
         ["eval", "--dataset", str(tmp_path / "missing.json"), "--oracle"],
     )
     assert missing.exit_code == 2
+
+
+def test_dl_hybrid_mode_refused_in_oracle_runner_and_cli(tmp_path: Path):
+    gen = SyntheticRlcGenerator(seed=31)
+    manifest = gen.generate_dataset(
+        tmp_path / "dl_syn",
+        n_samples=1,
+        degraded=False,
+        split_templates=["dc_divider"],
+    )
+    with pytest.raises(RuntimeError, match="dl_hybrid"):
+        FiveLevelEvalRunner(
+            use_oracle_perception=True,
+            config=PipelineConfig(mode="dl_hybrid"),
+        ).evaluate_manifest(manifest)
+
+    cli = CliRunner()
+    res = cli.invoke(
+        app,
+        ["eval", "--dataset", str(manifest), "--mode", "dl_hybrid", "--oracle"],
+    )
+    assert res.exit_code == 1
+    assert "dl_hybrid" in res.output
+
+    dl_yaml = Path(__file__).resolve().parents[2] / "configs" / "dl_hybrid.yaml"
+    res_yaml = cli.invoke(
+        app,
+        ["eval", "--dataset", str(manifest), "--config", str(dl_yaml), "--oracle"],
+    )
+    assert res_yaml.exit_code == 1
+    assert "dl_hybrid" in res_yaml.output
+
+
+def _parallel_dividers_ir(
+    *,
+    swap_branch_order: bool = False,
+    net_in: str = "in",
+    net_a: str = "mid_a",
+    net_b: str = "mid_b",
+    r_names: tuple[str, str, str, str] = ("R1", "R2", "R3", "R4"),
+) -> CircuitIR:
+    branch_a = [
+        ComponentNode(
+            id="ra_top",
+            type=ComponentType.RESISTOR,
+            refdes=r_names[0],
+            schematic_layout=SchematicPlacement(gx=2, gy=0),
+            pins=[PinBinding(slot="p0", net_id=net_in), PinBinding(slot="p1", net_id=net_a)],
+            params=ComponentParams(value_si=1000.0),
+        ),
+        ComponentNode(
+            id="ra_bot",
+            type=ComponentType.RESISTOR,
+            refdes=r_names[1],
+            schematic_layout=SchematicPlacement(gx=2, gy=2),
+            pins=[PinBinding(slot="p0", net_id=net_a), PinBinding(slot="p1", net_id="0")],
+            params=ComponentParams(value_si=9000.0),
+        ),
+    ]
+    branch_b = [
+        ComponentNode(
+            id="rb_top",
+            type=ComponentType.RESISTOR,
+            refdes=r_names[2],
+            schematic_layout=SchematicPlacement(gx=4, gy=0),
+            pins=[PinBinding(slot="p0", net_id=net_in), PinBinding(slot="p1", net_id=net_b)],
+            params=ComponentParams(value_si=9000.0),
+        ),
+        ComponentNode(
+            id="rb_bot",
+            type=ComponentType.RESISTOR,
+            refdes=r_names[3],
+            schematic_layout=SchematicPlacement(gx=4, gy=2),
+            pins=[PinBinding(slot="p0", net_id=net_b), PinBinding(slot="p1", net_id="0")],
+            params=ComponentParams(value_si=1000.0),
+        ),
+    ]
+    resistors = [*branch_b, *branch_a] if swap_branch_order else [*branch_a, *branch_b]
+    return CircuitIR(
+        image_size=(1024, 1024),
+        components=[
+            ComponentNode(
+                id="V1",
+                type=ComponentType.VDC,
+                refdes="V1",
+                schematic_layout=SchematicPlacement(gx=0, gy=1),
+                pins=[PinBinding(slot="pos", net_id=net_in), PinBinding(slot="neg", net_id="0")],
+                params=ComponentParams(dc_value_si=10.0, polarity_explicit=True),
+            ),
+            *resistors,
+            ComponentNode(
+                id="G1",
+                type=ComponentType.GND,
+                refdes="G1",
+                schematic_layout=SchematicPlacement(gx=0, gy=3),
+                pins=[PinBinding(slot="p0", net_id="0")],
+            ),
+        ],
+        nets=[
+            NetNode(id="0", is_ground=True),
+            NetNode(id=net_in),
+            NetNode(id=net_a),
+            NetNode(id=net_b),
+        ],
+    )
+
+
+def test_find_bipartite_net_mapping_aligns_symmetric_parallel_dividers_by_value():
+    gt = _parallel_dividers_ir()
+    # Reverse branch insertion order AND rename all non-ground nets & resistor RefDes.
+    pred = _parallel_dividers_ir(
+        swap_branch_order=True,
+        net_in="N_in",
+        net_a="N_y",
+        net_b="N_x",
+        r_names=("Ra", "Rb", "Rc", "Rd"),
+    )
+    iso = find_bipartite_isomorphism(pred, gt)
+    assert iso is not None
+    net_map, comp_map, unpol = iso
+    assert net_map == {"0": "0", "N_in": "in", "N_y": "mid_a", "N_x": "mid_b"}
+    assert comp_map == {"V1": "V1", "Ra": "R1", "Rb": "R2", "Rc": "R3", "Rd": "R4"}
+    assert unpol == {"R1", "R2", "R3", "R4"}
+
+    runner = NgspiceRunner()
+    gt_sim = runner.simulate(gt, AnalysisMode.OP)
+    pred_sim = runner.simulate(pred, AnalysisMode.OP)
+    assert gt_sim.converged and pred_sim.converged
+    assert gt_sim.dc_op.node_voltages["mid_a"] == pytest.approx(9.0, rel=1e-4)
+    assert gt_sim.dc_op.node_voltages["mid_b"] == pytest.approx(1.0, rel=1e-4)
+    assert (
+        compare_dc_op(
+            pred_sim.dc_op,
+            gt_sim.dc_op,
+            rel_tol=0.01,
+            net_mapping=net_map,
+            component_mapping=comp_map,
+            unpolarized_refdes=unpol,
+        )
+        is True
+    )
+
+
+def test_compare_dc_op_allows_renamed_and_pin_swapped_resistor_but_rejects_flipped_vdc():
+    runner = NgspiceRunner()
+    gt = _dc_divider_ir(vdc_flipped=False, r1_flipped=False, r1_refdes="R1", net_out_name="out")
+    swapped = _dc_divider_ir(
+        vdc_flipped=False, r1_flipped=True, r1_refdes="R_renamed", net_out_name="N_out"
+    )
+    flipped_vdc = _dc_divider_ir(vdc_flipped=True)
+
+    gt_sim = runner.simulate(gt, AnalysisMode.OP)
+    swapped_sim = runner.simulate(swapped, AnalysisMode.OP)
+    flipped_sim = runner.simulate(flipped_vdc, AnalysisMode.OP)
+    assert gt_sim.converged and swapped_sim.converged and flipped_sim.converged
+
+    # Confirm ngspice really negated R1's branch current when its pins were swapped.
+    assert swapped_sim.dc_op.branch_currents["R_renamed"] == pytest.approx(
+        -gt_sim.dc_op.branch_currents["R1"], rel=1e-4
+    )
+
+    iso = find_bipartite_isomorphism(swapped, gt)
+    assert iso is not None
+    net_map, comp_map, unpol = iso
+    assert "R1" in unpol and "R2" in unpol and "V1" not in unpol
+    assert (
+        compare_dc_op(
+            swapped_sim.dc_op,
+            gt_sim.dc_op,
+            rel_tol=0.01,
+            net_mapping=net_map,
+            component_mapping=comp_map,
+            unpolarized_refdes=unpol,
+        )
+        is True
+    )
+    # Backward compatibility: without optional mappings, renamed keys still mismatch.
+    assert compare_dc_op(swapped_sim.dc_op, gt_sim.dc_op, rel_tol=0.01) is False
+
+    # Polarized VDC flip fails both isomorphism and DC comparison (even with passive unpol set).
+    assert find_bipartite_isomorphism(flipped_vdc, gt) is None
+    assert (
+        compare_dc_op(
+            flipped_sim.dc_op,
+            gt_sim.dc_op,
+            rel_tol=0.01,
+            unpolarized_refdes={"R1", "R2"},
+        )
+        is False
+    )
+
+    # Polarized source current remains strictly signed even when node voltages match.
+    bad_v_sign = gt_sim.dc_op.model_copy(deep=True)
+    bad_v_sign.branch_currents["V1"] = -gt_sim.dc_op.branch_currents["V1"]
+    assert (
+        compare_dc_op(
+            bad_v_sign,
+            gt_sim.dc_op,
+            rel_tol=0.01,
+            unpolarized_refdes={"R1", "R2"},
+        )
+        is False
+    )

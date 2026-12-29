@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import itertools
 import math
 from collections import Counter, defaultdict
 from collections.abc import Sequence
@@ -25,6 +26,10 @@ _AC_PHASE_ZERO_MAG_FLOOR = 1e-9
 _FREQ_REL_TOL = 1e-4
 _FREQ_ABS_TOL = 1e-9
 _BBOX_FALLBACK_IOU_THRESH = 0.3
+_MAX_VF2_CANDIDATES = 128
+_VAL_EXACT_REL_TOL = 1e-3
+_VAL_CLOSE_REL_TOL = 0.05
+_VAL_LOG_ERR_CAP = 10.0
 
 
 def bbox_iou(a: BBox, b: BBox) -> float:
@@ -210,7 +215,7 @@ def _is_bound_net(net_id: str | None) -> bool:
     return net_id is not None and net_id.strip() != ""
 
 
-def _build_bipartite_graph(ir: CircuitIR) -> nx.MultiGraph:
+def _build_bipartite_graph(ir: CircuitIR) -> tuple[nx.MultiGraph, list[ComponentNode]]:
     """Build a ``(Component, Net)`` bipartite MultiGraph preserving polarized pin slots."""
     graph = nx.MultiGraph()
     net_ground_map = {n.id: bool(n.is_ground) for n in ir.nets}
@@ -236,7 +241,7 @@ def _build_bipartite_graph(ir: CircuitIR) -> nx.MultiGraph:
             slot_label = pin.slot if spec.polarized else None
             graph.add_edge(comp_node, net_node, slot=slot_label)
 
-    return graph
+    return graph, non_structural
 
 
 def _bipartite_node_match(attrs_a: dict[str, Any], attrs_b: dict[str, Any]) -> bool:
@@ -247,10 +252,82 @@ def _bipartite_node_match(attrs_a: dict[str, Any], attrs_b: dict[str, Any]) -> b
     return attrs_a.get("is_ground") == attrs_b.get("is_ground")
 
 
-def find_bipartite_net_mapping(pred_ir: CircuitIR, gt_ir: CircuitIR) -> dict[str, str] | None:
-    """Find a VF2 net-ID mapping ``pred_net_id -> gt_net_id`` if topologically isomorphic."""
-    g_pred = _build_bipartite_graph(pred_ir)
-    g_gt = _build_bipartite_graph(gt_ir)
+def _component_param_alignment(
+    p_comp: ComponentNode, g_comp: ComponentNode
+) -> tuple[int, int, float]:
+    """Return ``(exact_match, close_match, log_error)`` for numeric electrical parameters."""
+    pairs = (
+        (p_comp.params.value_si, g_comp.params.value_si),
+        (p_comp.params.dc_value_si, g_comp.params.dc_value_si),
+        (p_comp.params.ac_mag_si, g_comp.params.ac_mag_si),
+        (p_comp.params.freq_hz, g_comp.params.freq_hz),
+    )
+    has_any = False
+    all_exact = True
+    all_close = True
+    total_err = 0.0
+    for pv, gv in pairs:
+        if pv is None and gv is None:
+            continue
+        has_any = True
+        if pv is None or gv is None or not (math.isfinite(pv) and math.isfinite(gv)):
+            all_exact = False
+            all_close = False
+            total_err += _VAL_LOG_ERR_CAP
+            continue
+        if not math.isclose(pv, gv, rel_tol=_VAL_EXACT_REL_TOL, abs_tol=1e-12):
+            all_exact = False
+        if not math.isclose(pv, gv, rel_tol=_VAL_CLOSE_REL_TOL, abs_tol=1e-12):
+            all_close = False
+        if pv == gv:
+            continue
+        if pv > 0.0 and gv > 0.0:
+            total_err += min(_VAL_LOG_ERR_CAP, abs(math.log(pv / gv)))
+        else:
+            total_err += _VAL_LOG_ERR_CAP
+    if not has_any:
+        return (1, 1, 0.0)
+    return (1 if all_exact else 0, 1 if all_close else 0, total_err)
+
+
+def _score_bipartite_mapping(
+    mapping: dict[tuple[str, Any], tuple[str, Any]],
+    pred_comps: Sequence[ComponentNode],
+    gt_comps: Sequence[ComponentNode],
+) -> tuple[int, int, int, int, float]:
+    exact_vals = 0
+    close_vals = 0
+    refdes_matches = 0
+    net_matches = 0
+    total_err = 0.0
+    for pred_node, gt_node in mapping.items():
+        if pred_node[0] == "n":
+            if pred_node[1] == gt_node[1]:
+                net_matches += 1
+            continue
+        p_comp = pred_comps[pred_node[1]]
+        g_comp = gt_comps[gt_node[1]]
+        exact_m, close_m, err = _component_param_alignment(p_comp, g_comp)
+        exact_vals += exact_m
+        close_vals += close_m
+        total_err += err
+        if p_comp.refdes.strip().lower() == g_comp.refdes.strip().lower():
+            refdes_matches += 1
+    return (exact_vals, close_vals, refdes_matches, net_matches, -total_err)
+
+
+def find_bipartite_isomorphism(
+    pred_ir: CircuitIR,
+    gt_ir: CircuitIR,
+    max_candidates: int = _MAX_VF2_CANDIDATES,
+) -> tuple[dict[str, str], dict[str, str], set[str]] | None:
+    """Return ``(net_mapping, component_mapping, unpolarized_gt_refdes)`` for the best VF2 match.
+
+    Scores up to ``max_candidates`` VF2 automorphisms preferring matching component values,
+    matching RefDes, and matching net names so symmetric circuits align physically.
+    """
+    g_pred, pred_comps = _build_bipartite_graph(pred_ir)
+    g_gt, gt_comps = _build_bipartite_graph(gt_ir)
     if g_pred.number_of_nodes() != g_gt.number_of_nodes():
         return None
     if g_pred.number_of_edges() != g_gt.number_of_edges():
@@ -262,19 +339,58 @@ def find_bipartite_net_mapping(pred_ir: CircuitIR, gt_ir: CircuitIR) -> dict[str
         node_match=_bipartite_node_match,
         edge_match=categorical_multiedge_match("slot", None),
     )
-    if not matcher.is_isomorphic():
+    n_comps = len(pred_comps)
+    n_nets = g_pred.number_of_nodes() - n_comps
+    best_mapping: dict[tuple[str, Any], tuple[str, Any]] | None = None
+    best_score: tuple[int, int, int, int, float] | None = None
+    for candidate in itertools.islice(matcher.isomorphisms_iter(), max(1, max_candidates)):
+        score = _score_bipartite_mapping(candidate, pred_comps, gt_comps)
+        if best_score is None or score > best_score:
+            best_score = score
+            best_mapping = candidate
+            if score[0] == n_comps and score[2] == n_comps and score[3] == n_nets:
+                break
+
+    if best_mapping is None:
         return None
 
-    return {
-        pred_node[1]: gt_node[1]
-        for pred_node, gt_node in matcher.mapping.items()
-        if pred_node[0] == "n"
-    }
+    net_mapping: dict[str, str] = {}
+    component_mapping: dict[str, str] = {}
+    unpolarized_gt_refdes: set[str] = set()
+    for pred_node, gt_node in best_mapping.items():
+        if pred_node[0] == "n":
+            net_mapping[pred_node[1]] = gt_node[1]
+            continue
+        p_comp = pred_comps[pred_node[1]]
+        g_comp = gt_comps[gt_node[1]]
+        if p_comp.type != ComponentType.GND:
+            component_mapping[p_comp.refdes] = g_comp.refdes
+            if not REGISTRY[g_comp.type].polarized:
+                unpolarized_gt_refdes.add(g_comp.refdes)
+    return net_mapping, component_mapping, unpolarized_gt_refdes
+
+
+def find_bipartite_net_mapping(pred_ir: CircuitIR, gt_ir: CircuitIR) -> dict[str, str] | None:
+    """Find the best-aligned VF2 net-ID mapping ``pred_net_id -> gt_net_id`` if isomorphic."""
+    iso = find_bipartite_isomorphism(pred_ir, gt_ir)
+    return iso[0] if iso is not None else None
 
 
 def is_bipartite_isomorphic(pred_ir: CircuitIR, gt_ir: CircuitIR) -> bool:
     """Return True iff ``pred_ir`` and ``gt_ir`` are bipartite-isomorphic (polarity-aware)."""
-    return find_bipartite_net_mapping(pred_ir, gt_ir) is not None
+    g_pred, _ = _build_bipartite_graph(pred_ir)
+    g_gt, _ = _build_bipartite_graph(gt_ir)
+    if g_pred.number_of_nodes() != g_gt.number_of_nodes():
+        return False
+    if g_pred.number_of_edges() != g_gt.number_of_edges():
+        return False
+    matcher = MultiGraphMatcher(
+        g_pred,
+        g_gt,
+        node_match=_bipartite_node_match,
+        edge_match=categorical_multiedge_match("slot", None),
+    )
+    return bool(matcher.is_isomorphic())
 
 
 def _component_sort_key(comp: ComponentNode) -> tuple[float, float, str]:
@@ -449,6 +565,8 @@ def compare_dc_op(
     gt: DcOpResult,
     rel_tol: float,
     net_mapping: dict[str, str] | None = None,
+    component_mapping: dict[str, str] | None = None,
+    unpolarized_refdes: set[str] | frozenset[str] | None = None,
 ) -> bool:
     """Compare mapped DC operating-point node voltages and branch currents."""
     if not math.isfinite(rel_tol) or rel_tol < 0.0:
@@ -467,13 +585,18 @@ def compare_dc_op(
         if not math.isclose(pred_v, gt_v, rel_tol=rel_tol, abs_tol=_DC_ABS_TOL):
             return False
 
-    if set(pred.branch_currents.keys()) != set(gt.branch_currents.keys()):
+    pred_currents = _remap_dict_keys(pred.branch_currents, component_mapping)
+    if pred_currents is None:
+        return False
+    if set(pred_currents.keys()) != set(gt.branch_currents.keys()):
         return False
     for refdes, gt_i in gt.branch_currents.items():
-        pred_i = pred.branch_currents[refdes]
+        pred_i = pred_currents[refdes]
         if not (math.isfinite(pred_i) and math.isfinite(gt_i)):
             return False
-        if not math.isclose(pred_i, gt_i, rel_tol=rel_tol, abs_tol=_DC_ABS_TOL):
+        cmp_pred = abs(pred_i) if (unpolarized_refdes and refdes in unpolarized_refdes) else pred_i
+        cmp_gt = abs(gt_i) if (unpolarized_refdes and refdes in unpolarized_refdes) else gt_i
+        if not math.isclose(cmp_pred, cmp_gt, rel_tol=rel_tol, abs_tol=_DC_ABS_TOL):
             return False
 
     return True

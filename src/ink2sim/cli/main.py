@@ -220,6 +220,14 @@ def evaluate(
             raise typer.Exit(code=2)
         cfg = cfg.model_copy(update={"mode": mode})
 
+    if cfg.mode == "dl_hybrid":
+        typer.echo(
+            "Mode 'dl_hybrid' is unavailable: it requires Milestone 2 DL weights/adapters "
+            "(U-Net++ / YOLO26s-Pose / PARSeq). Use --mode ip_baseline for oracle evaluation.",
+            err=True,
+        )
+        raise typer.Exit(code=1)
+
     try:
         from training.eval.runner import FiveLevelEvalRunner  # type: ignore[import-not-found]
     except ImportError:
