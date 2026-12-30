@@ -1,0 +1,44 @@
+{
+  "samples": [
+    {
+      "id": "dc_divider",
+      "title": "DC Resistive Voltage Divider",
+      "description": "Hand-drawn 2-resistor voltage divider with DC source and ground reference.",
+      "category": "dc",
+      "recommended_analysis": "op",
+      "filename": "dc_divider.png"
+    },
+    {
+      "id": "dc_bridge_crossover",
+      "title": "DC Bridge with Wire Crossover",
+      "description": "Wheatstone-style resistive bridge featuring an explicit non-connected IEEE crossover.",
+      "category": "dc",
+      "recommended_analysis": "op",
+      "filename": "dc_bridge_crossover.png"
+    },
+    {
+      "id": "ac_rc_lowpass",
+      "title": "AC RC Low-Pass Filter",
+      "description": "First-order RC low-pass filter for Bode magnitude/phase and -3 dB cutoff inspection.",
+      "category": "ac",
+      "recommended_analysis": "ac",
+      "filename": "ac_rc_lowpass.png"
+    },
+    {
+      "id": "ac_rlc_notch",
+      "title": "AC RLC Notch Filter",
+      "description": "Series/shunt RLC band-stop resonant filter showcasing sharp Bode notch response.",
+      "category": "ac",
+      "recommended_analysis": "ac",
+      "filename": "ac_rlc_notch.png"
+    },
+    {
+      "id": "ac_parallel_rlc_isrc",
+      "title": "AC Parallel RLC + Junction & Crossover",
+      "description": "AC current source driving parallel RLC branches with both solder junction and crossover.",
+      "category": "ac",
+      "recommended_analysis": "ac",
+      "filename": "ac_parallel_rlc_isrc.png"
+    }
+  ]
+}

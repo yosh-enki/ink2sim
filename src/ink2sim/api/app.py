@@ -7,19 +7,32 @@ import subprocess
 from pathlib import Path
 from typing import Literal
 
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.concurrency import run_in_threadpool
 
-from ink2sim.api.schemas import HealthResponse, ParseAndSimulateResponse, SimulateRequest
+from ink2sim.api.samples import list_samples, load_sample_image
+from ink2sim.api.schemas import (
+    ExportNetlistRequest,
+    ExportNetlistResponse,
+    HealthResponse,
+    LayoutRequest,
+    LayoutResponse,
+    ParseAndSimulateResponse,
+    SampleListResponse,
+    SimulateRequest,
+)
 from ink2sim.domain.analysis import (
     AcSweepConfig,
     AnalysisMode,
     ParseResult,
     SimulationResult,
 )
+from ink2sim.domain.layout import autoroute_manhattan_nets, snap_sketch_to_schematic_grid
 from ink2sim.pipeline.config import AssocMode, PipelineMode, WireMode
 from ink2sim.pipeline.orchestrator import PipelineOrchestrator, PipelineUnavailableError
+from ink2sim.stages.spice.compiler import SpiceNetlistCompiler
+from ink2sim.stages.spice.erc import StaticPhysicsErcValidator
 from ink2sim.stages.spice.ngspice_runner import NgspiceRunner
 
 MAX_UPLOAD_BYTES = 20 * 1024 * 1024
@@ -27,7 +40,18 @@ MAX_UPLOAD_BYTES = 20 * 1024 * 1024
 _LOCAL_CORS_ORIGINS: list[str] = [
     "http://localhost:5173",
     "http://127.0.0.1:5173",
+    "http://localhost:8080",
+    "http://127.0.0.1:8080",
 ]
+
+
+def _resolve_cors_origins() -> list[str]:
+    raw = os.environ.get("INK2SIM_CORS_ORIGINS", "").strip()
+    if raw:
+        origins = [origin.strip() for origin in raw.split(",") if origin.strip()]
+        if origins:
+            return origins
+    return list(_LOCAL_CORS_ORIGINS)
 
 
 async def _read_bounded_upload(file: UploadFile) -> bytes:
@@ -123,6 +147,8 @@ def create_app(
         if resolved_models_dir is not None:
             orchestrator = PipelineOrchestrator.from_models_dir(resolved_models_dir)
     sim = simulator or NgspiceRunner()
+    erc_validator = getattr(sim, "erc_validator", None) or StaticPhysicsErcValidator()
+    compiler = SpiceNetlistCompiler()
     api = FastAPI(
         title="ink2sim API",
         version="0.1.0",
@@ -130,7 +156,7 @@ def create_app(
     )
     api.add_middleware(
         CORSMiddleware,
-        allow_origins=_LOCAL_CORS_ORIGINS,
+        allow_origins=_resolve_cors_origins(),
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
@@ -159,12 +185,73 @@ def create_app(
 
     @api.post("/api/v1/simulate", response_model=SimulationResult)
     def simulate(req: SimulateRequest) -> SimulationResult:
-        return sim.simulate(
+        canon_ir, _ = erc_validator.validate(
+            req.circuit_ir,
+            analysis_mode=req.analysis_mode,
+            bleed_floating_ac=req.bleed_floating_ac,
+        )
+        routed_ir = autoroute_manhattan_nets(canon_ir)
+        sim_res = sim.simulate(
             req.circuit_ir,
             analysis_mode=req.analysis_mode,
             ac_config=req.ac_config,
             bleed_floating_ac=req.bleed_floating_ac,
         )
+        return sim_res.model_copy(update={"circuit_ir": routed_ir})
+
+    @api.post("/api/v1/layout", response_model=LayoutResponse)
+    def layout(req: LayoutRequest) -> LayoutResponse:
+        base_ir = snap_sketch_to_schematic_grid(req.circuit_ir) if req.snap_grid else req.circuit_ir
+        canon_ir, erc_report = erc_validator.validate(
+            base_ir,
+            analysis_mode=req.analysis_mode,
+            bleed_floating_ac=req.bleed_floating_ac,
+        )
+        routed_ir = autoroute_manhattan_nets(canon_ir)
+        return LayoutResponse(circuit_ir=routed_ir, erc_report=erc_report)
+
+    @api.post("/api/v1/export/netlist", response_model=ExportNetlistResponse)
+    def export_netlist(req: ExportNetlistRequest) -> ExportNetlistResponse:
+        canon_ir, erc_report = erc_validator.validate(
+            req.circuit_ir,
+            analysis_mode=req.analysis_mode,
+            bleed_floating_ac=req.bleed_floating_ac,
+        )
+        if not erc_report.passed:
+            return ExportNetlistResponse(
+                netlist="",
+                erc_report=erc_report,
+                filename="circuit.cir",
+            )
+        compile_mode = (
+            AnalysisMode.AC if req.analysis_mode == AnalysisMode.BOTH else req.analysis_mode
+        )
+        try:
+            compiled = compiler.compile(
+                canon_ir,
+                analysis=compile_mode,
+                ac_config=req.ac_config,
+                bleed_floating_ac=req.bleed_floating_ac,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return ExportNetlistResponse(
+            netlist=compiled.netlist_text,
+            erc_report=erc_report,
+            filename=f"ink2sim_{req.analysis_mode.value}.cir",
+        )
+
+    @api.get("/api/v1/samples", response_model=SampleListResponse)
+    def samples() -> SampleListResponse:
+        return SampleListResponse(samples=list_samples())
+
+    @api.get("/api/v1/samples/{sample_id}/image")
+    def sample_image(sample_id: str) -> Response:
+        try:
+            png_bytes = load_sample_image(sample_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=f"Sample '{sample_id}' not found.") from exc
+        return Response(content=png_bytes, media_type="image/png")
 
     @api.post("/api/v1/parse", response_model=ParseResult)
     async def parse(

@@ -73,6 +73,7 @@ class SimulationResult(BaseModel):
     injected_bleed_nodes: list[str] = Field(default_factory=list)
     refdes_to_id: dict[str, str] = Field(default_factory=dict)
     elapsed_ms: float = 0.0
+    circuit_ir: CircuitIR | None = None
 
 
 class XRayArtifact(BaseModel):
