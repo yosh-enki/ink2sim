@@ -27,19 +27,19 @@ Built for both **production-grade reliability** and **IPPR (Image Processing & P
 
 ```mermaid
 flowchart TD
-    A["Hand-Drawn Circuit Photo / Scan"] --> B["1. Classical IP Prep<br/>EXIF Orient · Aspect-Preserving Resize (1024px)"]
-    B --> C["2a. DL Detection & Ports<br/>YOLO26s-Pose (ONNX) + CropPortHead"]
-    B --> D["2b. Wire Extraction (Swappable)<br/>DL: U-Net++ 256px Tiled | IP: NLM + CLAHE + AdaptThresh + Morph"]
-    C -->|"text crops (0°/90°)"| E["3. Engineering OCR (DL)<br/>PARSeq ViT (ONNX) + Unit Grammar"]
-    C -->|"boxes + ordered ports"| F["4. Wire CC-Guided Topology (PR/Graph)<br/>Occlusion Suppression · CCL · DBSCAN · 180° Crossover · Union-Find"]
+    A["Hand-Drawn Circuit Photo or Scan"] --> B["1. Classical IP Prep - EXIF Orient and 1024px Resize"]
+    B --> C["2a. DL Detection and Ports - YOLO26s-Pose + CropPortHead"]
+    B --> D["2b. Swappable Wire Seg - DL U-Net++ or Classical IP"]
+    C -->|"text crops 0/90 deg"| E["3. Engineering OCR - PARSeq ViT + Unit Grammar"]
+    C -->|"boxes + ports"| F["4. Wire CC Topology - CCL, DBSCAN, 180-deg Crossover"]
     D -->|"binary wire mask"| F
-    E --> G["5. Text–Component Association (PR)<br/>Scale-Aware Hungarian + 3 PCBnet Constraints"]
+    E --> G["5. Text-Component Match - 3-Constraint Hungarian"]
     C --> G
-    F --> H["6. Typed CircuitIR + Manhattan Auto-Router + Static Physics ERC"]
+    F --> H["6. Typed CircuitIR + Manhattan Auto-Router + Static ERC"]
     G --> H
-    H <-->|"Visual Echo Edits (Drag / Wire / Edit / Undo)"| J["Classic LTspice Web App<br/>circuit.asc · sketch_overlay.png · ip_vs_dl_xray · netlist.cir"]
-    H --> I["7. 3-Section SPICE Compiler + Direct ngspice 45.2 CLI<br/>(.op DC + .ac Bode Binary .raw Parser)"]
-    I --> K["Pure-Black circuit.raw Viewer<br/>Log-Freq Bode Plotter (-3 dB fc) & DC Table"]
+    H <-->|"Visual Echo Edits"| J["Classic LTspice Web App - circuit.asc and X-Ray Tabs"]
+    H --> I["7. 3-Section SPICE Compiler + ngspice CLI"]
+    I --> K["Pure-Black circuit.raw - Bode Plotter and DC Table"]
 ```
 
 ### Explicit IP vs. PR/Graph vs. ML/DL Isolation
