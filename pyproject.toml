@@ -7,7 +7,7 @@ name = "ink2sim"
 version = "0.1.0"
 description = "Self-hosted hand-drawn electrical circuit to SPICE simulation engine"
 license = "AGPL-3.0-only"
-requires-python = ">=3.11,<3.13"
+requires-python = ">=3.11,<3.14"
 dependencies = [
     "pydantic>=2.7",
     "fastapi>=0.115",

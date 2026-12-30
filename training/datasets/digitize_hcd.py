@@ -39,6 +39,7 @@ _POLARIZED_TWO_PIN: frozenset[ComponentType] = frozenset(
 _VOLUNTEER_RE = re.compile(
     r"^(?:vol(?:unteer)?|drafter|writer|user|d|v)[_\-]?(\d+)(?:[_\-]|$)", re.IGNORECASE
 )
+_CIRCUIT_STEM_RE = re.compile(r"^circuit[_\-]?(\d+)$", re.IGNORECASE)
 _MASK_EXTS: tuple[str, ...] = (".png", ".bmp", ".jpg", ".jpeg", ".tif", ".tiff")
 _DEFAULT_PAD_SCALE = 1.1
 _DEFAULT_MIN_PEAK_DIST = 8
@@ -76,13 +77,14 @@ def _assign_volunteer_splits(volunteer_ids: Sequence[str], seed: int) -> dict[st
     return split_map
 
 
-def _infer_volunteer_id(raw_value: Any, image_path: Path, raw_dir: Path) -> str:
+def _infer_volunteer_id(raw_value: Any, image_path: Path, raw_dir: Path) -> tuple[str, bool]:
+    """Return ``(group_id, inferred_per_image_fallback)``."""
     if raw_value is not None and str(raw_value).strip():
-        return str(raw_value).strip()
+        return str(raw_value).strip(), False
 
     match = _VOLUNTEER_RE.match(image_path.stem)
     if match is not None:
-        return match.group(1)
+        return match.group(1), False
 
     try:
         rel_parts = image_path.resolve().relative_to(raw_dir.resolve()).parts
@@ -91,13 +93,24 @@ def _infer_volunteer_id(raw_value: Any, image_path: Path, raw_dir: Path) -> str:
     if len(rel_parts) >= 3:
         # e.g. images/<volunteer_id>/<filename>
         parent_name = rel_parts[-2].strip()
-        if parent_name and parent_name.lower() not in {"images", "train", "val", "test"}:
-            return parent_name
+        if parent_name and parent_name.lower() not in {
+            "images",
+            "circuit diagram images",
+            "train",
+            "val",
+            "test",
+        }:
+            return parent_name, False
+
+    ckt_match = _CIRCUIT_STEM_RE.match(image_path.stem)
+    if ckt_match is not None:
+        # Public Digitize-HCD release filenames are `circuit_<id>.jpg` with no volunteer column.
+        return f"circuit_{ckt_match.group(1)}", True
 
     if "_" in image_path.stem:
         prefix = image_path.stem.split("_", 1)[0].strip()
         if prefix:
-            return prefix
+            return prefix, False
 
     raise ValueError(f"Unable to determine volunteer/drafter ID for image {image_path}.")
 
@@ -106,7 +119,7 @@ def _resolve_file(raw_dir: Path, raw_path: str | Path, extra_dirs: Sequence[Path
     p = Path(raw_path)
     if p.is_absolute() and p.is_file():
         return p
-    for base in (raw_dir, *extra_dirs, raw_dir / "images"):
+    for base in (raw_dir, *extra_dirs, raw_dir / "images", raw_dir / "Circuit Diagram Images"):
         cand = base / p
         if cand.is_file():
             return cand
@@ -481,18 +494,69 @@ def _parse_records_from_csv(raw_dir: Path, csv_path: Path) -> list[dict[str, Any
     return list(grouped.values())
 
 
+def _merge_text_annotations(raw_dir: Path, records: list[dict[str, Any]]) -> None:
+    """Merge official Digitize-HCD ``text_annotations.json`` (``data_list``) into records."""
+    txt_json = raw_dir / "text_annotations.json"
+    if not txt_json.is_file():
+        return
+    payload = json.loads(txt_json.read_text(encoding="utf-8"))
+    data_list = payload.get("data_list") if isinstance(payload, dict) else None
+    if not isinstance(data_list, list):
+        return
+
+    by_name: dict[str, dict[str, Any]] = {}
+    for rec in records:
+        raw_img = rec.get("image") or rec.get("filename") or rec.get("image_path")
+        if raw_img:
+            by_name[Path(str(raw_img)).name] = rec
+
+    for item in data_list:
+        if not isinstance(item, dict):
+            continue
+        fname = Path(str(item.get("file_name") or item.get("image") or "")).name
+        rec = by_name.get(fname)
+        if rec is None:
+            continue
+        instances = item.get("instances")
+        if not isinstance(instances, list):
+            continue
+        texts_list = rec.setdefault("texts", [])
+        rec["_add_text_detections"] = True
+        for inst in instances:
+            if isinstance(inst, dict):
+                texts_list.append(inst)
+
+
+def _resolve_data_root(raw_dir: Path) -> Path:
+    for cand in (
+        raw_dir,
+        raw_dir / "Component Symbol and Text Label Data",
+        raw_dir / "Digitize-HCD Dataset" / "Component Symbol and Text Label Data",
+    ):
+        if (cand / "component_annotations.json").is_file() or (cand / "annotations.json").is_file():
+            return cand
+    return raw_dir
+
+
 def _discover_records(raw_dir: Path) -> list[dict[str, Any]]:
-    for json_name in ("annotations.json", "digitize_hcd.json", "coco.json"):
+    for json_name in (
+        "annotations.json",
+        "digitize_hcd.json",
+        "coco.json",
+        "component_annotations.json",
+    ):
         cand = raw_dir / json_name
         if cand.is_file():
-            return _parse_records_from_json(raw_dir, cand)
+            records = _parse_records_from_json(raw_dir, cand)
+            _merge_text_annotations(raw_dir, records)
+            return records
 
     for ann_dir_name in ("annotations", "labels"):
         ann_dir = raw_dir / ann_dir_name
         if ann_dir.is_dir():
             json_files = sorted(ann_dir.glob("*.json"))
             if json_files:
-                records: list[dict[str, Any]] = []
+                records = []
                 for jf in json_files:
                     records.extend(_parse_records_from_json(raw_dir, jf))
                 return records
@@ -516,36 +580,37 @@ def harmonize_digitize_hcd(raw_dir: Path, seed: int = 42) -> list[HarmonizedSamp
     root = Path(raw_dir)
     if not root.is_dir():
         raise FileNotFoundError(f"Digitize-HCD directory not found: {root}")
+    data_root = _resolve_data_root(root)
 
-    records = _discover_records(root)
+    records = _discover_records(data_root)
     if not records:
-        raise FileNotFoundError(f"Digitize-HCD annotations under {root} are empty.")
+        raise FileNotFoundError(f"Digitize-HCD annotations under {data_root} are empty.")
 
-    resolved_items: list[tuple[dict[str, Any], Path, str]] = []
+    resolved_items: list[tuple[dict[str, Any], Path, str, bool]] = []
     for rec in records:
         raw_img = rec.get("image") or rec.get("filename") or rec.get("image_path")
         if not raw_img:
             raise ValueError(f"Digitize-HCD record missing image path: {rec!r}")
-        img_path = _resolve_file(root, str(raw_img))
-        vol_id = _infer_volunteer_id(
+        img_path = _resolve_file(data_root, str(raw_img))
+        vol_id, no_public_vol = _infer_volunteer_id(
             rec.get("volunteer_id") or rec.get("drafter_id") or rec.get("writer_id"),
             img_path,
-            root,
+            data_root,
         )
-        resolved_items.append((rec, img_path, vol_id))
+        resolved_items.append((rec, img_path, vol_id, no_public_vol))
 
-    split_by_vol = _assign_volunteer_splits([v for _, _, v in resolved_items], seed=seed)
+    split_by_vol = _assign_volunteer_splits([v for _, _, v, _ in resolved_items], seed=seed)
 
     samples: list[HarmonizedSample] = []
     seen_ids: set[str] = set()
-    for rec, img_path, vol_id in resolved_items:
+    for rec, img_path, vol_id, no_public_vol in resolved_items:
         with Image.open(img_path) as img:
             width, height = img.size
 
         raw_anns = rec.get("annotations") or rec.get("boxes") or []
         detections: list[RawDetection] = []
         any_keypoints = False
-        extra_hm_dirs = [root / "heatmaps", img_path.parent]
+        extra_hm_dirs = [data_root / "heatmaps", img_path.parent]
 
         for ann in raw_anns:
             raw_label = str(ann.get("label") or ann.get("class") or ann.get("category") or "")
@@ -562,7 +627,7 @@ def harmonize_digitize_hcd(raw_dir: Path, seed: int = 42) -> list[HarmonizedSamp
             keypoints: list[tuple[float, float, int]] = []
             hm_spec = ann.get("heatmap_path") or ann.get("heatmap")
             if hm_spec is not None:
-                hm_chw = _load_heatmap_chw(root, hm_spec, extra_dirs=extra_hm_dirs)
+                hm_chw = _load_heatmap_chw(data_root, hm_spec, extra_dirs=extra_hm_dirs)
                 pad_scale = float(ann.get("pad_scale", _DEFAULT_PAD_SCALE))
                 keypoints = _decode_port_heatmap(
                     comp_type, hm_chw, bbox, width, height, pad_scale=pad_scale
@@ -594,16 +659,31 @@ def harmonize_digitize_hcd(raw_dir: Path, seed: int = 42) -> list[HarmonizedSamp
                     if parsed_txt is not None:
                         texts.append(parsed_txt)
 
+        if rec.get("_add_text_detections") and texts:
+            for txt in texts:
+                detections.append(
+                    RawDetection(
+                        type=ComponentType.TEXT,
+                        bbox=txt.bbox,
+                        confidence=1.0,
+                        keypoints=[],
+                    )
+                )
+
         wire_mask_path: Path | None = None
         if rec.get("wire_mask") or rec.get("wire_mask_path"):
-            wire_mask_path = _resolve_file(root, str(rec.get("wire_mask") or rec["wire_mask_path"]))
+            wire_mask_path = _resolve_file(
+                data_root, str(rec.get("wire_mask") or rec["wire_mask_path"])
+            )
         else:
-            wire_mask_path = _find_wire_mask(root, img_path.stem)
+            wire_mask_path = _find_wire_mask(data_root, img_path.stem)
 
         sample_id = f"dhcd_{img_path.stem}"
         if sample_id in seen_ids:
             sample_id = f"dhcd_{vol_id}_{len(seen_ids)}"
         seen_ids.add(sample_id)
+
+        caveats = ["digitize_hcd_no_public_volunteer_id"] if no_public_vol else []
 
         samples.append(
             HarmonizedSample(
@@ -622,7 +702,7 @@ def harmonize_digitize_hcd(raw_dir: Path, seed: int = 42) -> list[HarmonizedSamp
                 has_texts=has_ocr_field or bool(texts),
                 ground_truth_ir=None,
                 ground_truth_sim=None,
-                caveats=[],
+                caveats=caveats,
             )
         )
 

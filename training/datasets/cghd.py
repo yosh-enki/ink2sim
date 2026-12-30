@@ -21,12 +21,34 @@ from training.datasets.schema import (
 
 _IMAGE_EXTS: tuple[str, ...] = (".jpg", ".jpeg", ".png", ".bmp", ".tif", ".tiff")
 _MASK_EXTS: tuple[str, ...] = (".png", ".bmp", ".jpg", ".jpeg", ".tif", ".tiff")
-_DRAFTER_RE = re.compile(r"^C(\d+)(?:[_\-]|$)", re.IGNORECASE)
+_DRAFTER_DIR_RE = re.compile(r"^drafter_(-?\d+)$", re.IGNORECASE)
+_DRAFTER_RE = re.compile(r"^C(-?\d+)(?:[_\-]|$)", re.IGNORECASE)
 _DEFAULT_VAL_DRAFTERS: frozenset[int] = frozenset({21, 22})
 _DEFAULT_TEST_DRAFTERS: frozenset[int] = frozenset({23, 24})
 
 
-def _extract_drafter_num(*candidates: str) -> int:
+def _exif_image_size(path: Path) -> tuple[int, int]:
+    with Image.open(path) as img:
+        width, height = img.size
+        exif = img.getexif()
+        orient = int(exif.get(274, 1)) if exif else 1
+    if orient in (5, 6, 7, 8):
+        return (height, width)
+    return (width, height)
+
+
+def _extract_drafter_num(
+    *candidates: str,
+    xml_path: Path | None = None,
+    img_path: Path | None = None,
+) -> int:
+    for path_cand in (xml_path, img_path):
+        if path_cand is None:
+            continue
+        for part in reversed(path_cand.parts):
+            match = _DRAFTER_DIR_RE.match(part)
+            if match is not None:
+                return int(match.group(1))
     for text in candidates:
         stem = Path(text).stem
         match = _DRAFTER_RE.match(stem)
@@ -34,7 +56,7 @@ def _extract_drafter_num(*candidates: str) -> int:
             return int(match.group(1))
     raise ValueError(
         f"Unable to parse CGHD drafter ID from candidates {candidates!r}; "
-        "expected filename prefix matching 'C<drafter>_'."
+        "expected 'drafter_<id>' parent folder or filename prefix matching 'C<drafter>_'."
     )
 
 
@@ -198,7 +220,9 @@ def harmonize_cghd(
         drafter_candidates = [img_path.stem, xml_path.stem]
         if xml_filename is not None:
             drafter_candidates.append(xml_filename)
-        drafter_num = _extract_drafter_num(*drafter_candidates)
+        drafter_num = _extract_drafter_num(
+            *drafter_candidates, xml_path=xml_path, img_path=img_path
+        )
 
         if drafter_num in test_set:
             split: SplitName = "test"
@@ -207,11 +231,12 @@ def harmonize_cghd(
         else:
             split = "train"
 
-        with Image.open(img_path) as img:
-            width, height = img.size
+        width, height = _exif_image_size(img_path)
 
         detections, texts = _parse_voc_xml(xml_root, width, height)
         wire_mask_path = _find_stroke_mask(root, xml_path, img_path.stem)
+        if wire_mask_path is not None and _exif_image_size(wire_mask_path) != (width, height):
+            wire_mask_path = None
 
         sample_id = f"cghd_{img_path.stem}"
         if sample_id in seen_ids:

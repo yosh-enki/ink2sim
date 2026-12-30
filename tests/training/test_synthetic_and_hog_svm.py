@@ -299,10 +299,12 @@ def test_end_to_end_pipeline_passes_with_oracle_adapters_and_ip_wire_extractor()
         ("dc_divider", AnalysisMode.OP),
         ("dc_bridge_with_crossover", AnalysisMode.OP),
         ("dc_multi_branch_isrc", AnalysisMode.OP),
+        ("dc_rl_two_branch_crossover", AnalysisMode.OP),
         ("ac_rc_lowpass", AnalysisMode.BOTH),
         ("ac_rl_highpass", AnalysisMode.BOTH),
         ("ac_rlc_bandpass", AnalysisMode.BOTH),
         ("ac_rlc_notch", AnalysisMode.BOTH),
+        ("ac_shunt_rl_isrc_crossover", AnalysisMode.BOTH),
         ("ac_parallel_rlc_with_junction_and_crossover", AnalysisMode.BOTH),
     ):
         sample = gen.generate_sample(tmpl, degraded=False)

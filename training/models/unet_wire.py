@@ -14,7 +14,7 @@ import onnx
 import onnxruntime as ort
 import segmentation_models_pytorch as smp
 import torch
-from PIL import Image
+from PIL import Image, ImageOps
 from torch import nn
 from torch.utils.data import DataLoader, Dataset
 
@@ -249,9 +249,11 @@ class TiledStrokeDataset(Dataset[tuple[torch.Tensor, torch.Tensor]]):
     def __getitem__(self, index: int) -> tuple[torch.Tensor, torch.Tensor]:
         img_path, mask_path = self.pairs[index % len(self.pairs)]
         with Image.open(img_path) as img:
-            rgb = np.ascontiguousarray(img.convert("RGB"), dtype=np.uint8)
+            rgb = np.ascontiguousarray(ImageOps.exif_transpose(img).convert("RGB"), dtype=np.uint8)
         with Image.open(mask_path) as m_img:
-            mask_raw = np.ascontiguousarray(m_img.convert("L"), dtype=np.uint8)
+            mask_raw = np.ascontiguousarray(
+                ImageOps.exif_transpose(m_img).convert("L"), dtype=np.uint8
+            )
 
         if rgb.shape[:2] != mask_raw.shape[:2]:
             raise ValueError(
@@ -399,18 +401,21 @@ def train_unet_wire(cfg: UnetTrainConfig) -> Path:
 
     effective_batch = min(cfg.batch_size, len(train_ds))
     drop_last = len(train_ds) > effective_batch and (len(train_ds) % effective_batch == 1)
+    dl_workers = 2 if (device.type == "cuda" and not cfg.smoke) else 0
     train_loader: DataLoader[tuple[torch.Tensor, torch.Tensor]] = DataLoader(
         train_ds,
         batch_size=effective_batch,
         shuffle=True,
-        num_workers=0,
+        num_workers=dl_workers,
+        pin_memory=(device.type == "cuda"),
         drop_last=drop_last,
     )
     val_loader: DataLoader[tuple[torch.Tensor, torch.Tensor]] = DataLoader(
         val_ds,
         batch_size=min(cfg.batch_size, len(val_ds)),
         shuffle=False,
-        num_workers=0,
+        num_workers=dl_workers,
+        pin_memory=(device.type == "cuda"),
     )
 
     model = UnetWireModule(

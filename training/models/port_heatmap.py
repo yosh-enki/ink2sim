@@ -15,7 +15,7 @@ import onnxruntime as ort
 import timm
 import torch
 import torch.nn.functional as F
-from PIL import Image
+from PIL import Image, ImageOps
 from torch import nn
 from torch.utils.data import DataLoader, Dataset
 
@@ -46,6 +46,7 @@ class PortHeadTrainConfig:
     lr: float = 1e-3
     seed: int = 42
     device: str = "auto"
+    augment: bool = True
     smoke: bool = False
 
 
@@ -103,6 +104,100 @@ def _render_gaussian(size: int, cx: float, cy: float, sigma: float = 2.0) -> np.
     return np.exp(-((xs - cx) ** 2 + (ys - cy) ** 2) / (2.0 * sigma * sigma)).astype(np.float32)
 
 
+def _augment_photometric(rgb_u8: np.ndarray, rng: np.random.Generator) -> np.ndarray:
+    """Apply camera-like lighting, paper grid, blur, and sensor noise to a crop."""
+    img = rgb_u8.astype(np.float32)
+    h, w = img.shape[:2]
+
+    # 1. Brightness / contrast jitter
+    alpha = float(rng.uniform(0.78, 1.15))
+    beta = float(rng.uniform(-18.0, 14.0))
+    img = img * alpha + beta
+
+    # 2. Smooth diagonal illumination gradient (50% chance)
+    if float(rng.random()) < 0.50:
+        ys = np.linspace(0.0, 1.0, h, dtype=np.float32)[:, None]
+        xs = np.linspace(0.0, 1.0, w, dtype=np.float32)[None, :]
+        theta = float(rng.uniform(0.0, 2.0 * np.pi))
+        amp = float(rng.uniform(0.08, 0.22))
+        proj = (xs - 0.5) * np.cos(theta) + (ys - 0.5) * np.sin(theta)
+        illum = np.clip(1.0 - amp * (proj + 0.5), 0.60, 1.06)
+        img = img * illum[:, :, None]
+
+    # 3. Faint ruled / graph-paper lines (35% chance)
+    if float(rng.random()) < 0.35:
+        spacing = int(rng.integers(18, 36))
+        strength = float(rng.uniform(0.06, 0.16))
+        tint = np.array([0.55, 0.68, 0.88], dtype=np.float32)
+        factor = 1.0 - strength * (1.0 - tint)
+        oy = int(rng.integers(0, spacing))
+        img[oy::spacing, :, :] *= factor
+        if float(rng.random()) < 0.60:
+            ox = int(rng.integers(0, spacing))
+            img[:, ox::spacing, :] *= factor
+
+    out = np.clip(img, 0.0, 255.0).astype(np.uint8)
+
+    # 4. Mild optical blur (35% chance)
+    if float(rng.random()) < 0.35:
+        sigma = float(rng.uniform(0.35, 0.85))
+        out = cv2.GaussianBlur(out, (3, 3), sigmaX=sigma)
+
+    # 5. Mild sensor noise (40% chance)
+    if float(rng.random()) < 0.40:
+        std = float(rng.uniform(2.0, 5.5))
+        noise = rng.normal(0.0, std, size=out.shape).astype(np.float32)
+        out = np.clip(out.astype(np.float32) + noise, 0.0, 255.0).astype(np.uint8)
+
+    return np.ascontiguousarray(out, dtype=np.uint8)
+
+
+def _augment_spatial_bbox_jitter(
+    rgb_u8: np.ndarray,
+    keypoints: list[tuple[float, float, int]],
+    crop_size: int,
+    rng: np.random.Generator,
+) -> tuple[np.ndarray, list[tuple[float, float, int]]]:
+    """Apply mild scale/translation jitter simulating imperfect detector bounding boxes."""
+    if float(rng.random()) >= 0.75:
+        return rgb_u8, keypoints
+
+    scale = float(rng.uniform(0.88, 1.12))
+    max_shift = 0.06 * float(crop_size)
+    tx = float(rng.uniform(-max_shift, max_shift))
+    ty = float(rng.uniform(-max_shift, max_shift))
+
+    center = (crop_size * 0.5, crop_size * 0.5)
+    mat = cv2.getRotationMatrix2D(center, 0.0, scale)
+    mat[0, 2] += tx
+    mat[1, 2] += ty
+
+    margin = 2.0
+    warped_kpts: list[tuple[float, float, int]] = []
+    for kx, ky, vis in keypoints:
+        if vis <= 0:
+            warped_kpts.append((0.0, 0.0, 0))
+            continue
+        nx = float(mat[0, 0] * kx + mat[0, 1] * ky + mat[0, 2])
+        ny = float(mat[1, 0] * kx + mat[1, 1] * ky + mat[1, 2])
+        limit = float(crop_size) - margin
+        if nx < margin or nx > limit or ny < margin or ny > limit:
+            return rgb_u8, keypoints
+        warped_kpts.append((nx, ny, vis))
+
+    paper = np.percentile(rgb_u8.reshape(-1, 3), 90, axis=0)
+    border_val = (int(round(paper[0])), int(round(paper[1])), int(round(paper[2])))
+    warped_rgb = cv2.warpAffine(
+        rgb_u8,
+        mat,
+        (int(crop_size), int(crop_size)),
+        flags=cv2.INTER_LINEAR,
+        borderMode=cv2.BORDER_CONSTANT,
+        borderValue=border_val,
+    )
+    return np.ascontiguousarray(warped_rgb, dtype=np.uint8), warped_kpts
+
+
 def masked_heatmap_mse_loss(
     preds: torch.Tensor,
     targets: torch.Tensor,
@@ -127,6 +222,8 @@ class PortCropDataset(Dataset[tuple[torch.Tensor, torch.Tensor, torch.Tensor]]):
         heatmap_size: int = DEFAULT_HEATMAP_SIZE,
         num_ports: int = DEFAULT_NUM_PORTS,
         sigma: float = 2.0,
+        augment: bool = False,
+        seed: int = 42,
     ) -> None:
         self.data_dir = Path(data_dir)
         self.split = split
@@ -134,6 +231,9 @@ class PortCropDataset(Dataset[tuple[torch.Tensor, torch.Tensor, torch.Tensor]]):
         self.heatmap_size = int(heatmap_size)
         self.num_ports = int(num_ports)
         self.sigma = float(sigma)
+        self.augment = bool(augment)
+        self.seed = int(seed)
+        self._call_count = 0
 
         manifest_path = self.data_dir / "manifest.json"
         if not manifest_path.is_file():
@@ -155,10 +255,19 @@ class PortCropDataset(Dataset[tuple[torch.Tensor, torch.Tensor, torch.Tensor]]):
         if not img_path.is_file():
             raise FileNotFoundError(f"Port-head crop image missing: {img_path}")
         with Image.open(img_path) as img:
-            rgb = np.ascontiguousarray(img.convert("RGB"), dtype=np.uint8)
-        chw = normalize_crop_chw(rgb, crop_size=self.crop_size)
+            rgb = np.ascontiguousarray(
+                ImageOps.exif_transpose(img).convert("RGB"), dtype=np.uint8
+            )
+
+        rng: np.random.Generator | None = None
+        if self.augment:
+            self._call_count += 1
+            rng = np.random.default_rng(self.seed + index * 10007 + self._call_count * 7919)
 
         if "heatmaps" in rec and rec["heatmaps"] is not None:
+            if rng is not None and float(rng.random()) < 0.80:
+                rgb = _augment_photometric(rgb, rng)
+            chw = normalize_crop_chw(rgb, crop_size=self.crop_size)
             hm_path = Path(rec["heatmaps"])
             if not hm_path.is_absolute():
                 hm_path = self.data_dir / hm_path
@@ -173,13 +282,31 @@ class PortCropDataset(Dataset[tuple[torch.Tensor, torch.Tensor, torch.Tensor]]):
             raw_mask = rec.get("mask", [1.0] * self.num_ports)
             mask = np.asarray(raw_mask, dtype=np.float32)
         else:
+            kpts: list[tuple[float, float, int]] = [
+                (float(kp[0]), float(kp[1]), int(kp[2]))
+                for kp in rec.get("keypoints", [])[: self.num_ports]
+            ]
+            if rgb.shape[0] != self.crop_size or rgb.shape[1] != self.crop_size:
+                interp = (
+                    cv2.INTER_AREA
+                    if (self.crop_size < rgb.shape[0] and self.crop_size < rgb.shape[1])
+                    else cv2.INTER_LINEAR
+                )
+                rgb = np.ascontiguousarray(
+                    cv2.resize(rgb, (self.crop_size, self.crop_size), interpolation=interp),
+                    dtype=np.uint8,
+                )
+            if rng is not None:
+                rgb, kpts = _augment_spatial_bbox_jitter(rgb, kpts, self.crop_size, rng)
+                if float(rng.random()) < 0.80:
+                    rgb = _augment_photometric(rgb, rng)
+            chw = normalize_crop_chw(rgb, crop_size=self.crop_size)
             scale = self.heatmap_size / float(self.crop_size)
             heatmaps = np.zeros(
                 (self.num_ports, self.heatmap_size, self.heatmap_size), dtype=np.float32
             )
             mask = np.zeros((self.num_ports,), dtype=np.float32)
-            for ch, kp in enumerate(rec.get("keypoints", [])[: self.num_ports]):
-                kx, ky, vis = float(kp[0]), float(kp[1]), int(kp[2])
+            for ch, (kx, ky, vis) in enumerate(kpts):
                 if vis > 0:
                     # Shift by -0.5 to align with CropPortHeadRefiner's (px + 0.5) / hm_w decoding.
                     heatmaps[ch] = _render_gaussian(
@@ -296,6 +423,8 @@ def train_port_head(cfg: PortHeadTrainConfig) -> Path:
         crop_size=cfg.crop_size,
         heatmap_size=cfg.heatmap_size,
         num_ports=cfg.num_ports,
+        augment=(cfg.augment and not cfg.smoke),
+        seed=cfg.seed,
     )
     val_ds = PortCropDataset(
         cfg.data_dir,
@@ -303,6 +432,8 @@ def train_port_head(cfg: PortHeadTrainConfig) -> Path:
         crop_size=cfg.crop_size,
         heatmap_size=cfg.heatmap_size,
         num_ports=cfg.num_ports,
+        augment=False,
+        seed=cfg.seed,
     )
     if len(train_ds) < 2:
         raise ValueError(
@@ -312,18 +443,21 @@ def train_port_head(cfg: PortHeadTrainConfig) -> Path:
 
     eff_batch = min(cfg.batch_size, len(train_ds))
     drop_last = len(train_ds) > eff_batch and (len(train_ds) % eff_batch == 1)
+    dl_workers = 2 if (device.type == "cuda" and not cfg.smoke) else 0
     train_loader: DataLoader[tuple[torch.Tensor, torch.Tensor, torch.Tensor]] = DataLoader(
         train_ds,
         batch_size=eff_batch,
         shuffle=True,
-        num_workers=0,
+        num_workers=dl_workers,
+        pin_memory=(device.type == "cuda"),
         drop_last=drop_last,
     )
     val_loader: DataLoader[tuple[torch.Tensor, torch.Tensor, torch.Tensor]] = DataLoader(
         val_ds,
         batch_size=min(cfg.batch_size, len(val_ds)),
         shuffle=False,
-        num_workers=0,
+        num_workers=dl_workers,
+        pin_memory=(device.type == "cuda"),
     )
 
     model = PortHeatmapModel(

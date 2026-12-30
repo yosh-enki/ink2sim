@@ -17,7 +17,14 @@ from training.synthetic.generator import SyntheticRlcGenerator
 from training.synthetic.templates import RLC_TEMPLATES
 
 SYNTHETIC_TEMPLATE_SPLITS: dict[SplitName, tuple[str, ...]] = {
-    "train": ("dc_divider", "dc_multi_branch_isrc", "ac_rc_lowpass", "ac_rlc_bandpass"),
+    "train": (
+        "dc_divider",
+        "dc_multi_branch_isrc",
+        "dc_rl_two_branch_crossover",
+        "ac_rc_lowpass",
+        "ac_rlc_bandpass",
+        "ac_shunt_rl_isrc_crossover",
+    ),
     "val": ("ac_rl_highpass", "ac_rlc_notch"),
     "test": ("dc_bridge_with_crossover", "ac_parallel_rlc_with_junction_and_crossover"),
 }

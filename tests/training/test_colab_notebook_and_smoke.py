@@ -60,6 +60,8 @@ def test_colab_notebook_is_valid_nbformat_with_syntax_clean_python_cells():
     for token in (
         "apt-get install -y -qq ngspice",
         'shutil.which("ngspice")',
+        "export_port_crops=TRAIN_PORT_HEAD_CONTINGENCY",
+        "PORT_HEAD_MAX_PER_CLASS",
         "export_yolo_pose_onnx",
         "export_unet_onnx",
         "export_parseq_onnx",

@@ -450,7 +450,14 @@ def test_circuit1k_harmonizer_attaches_caveats_and_parses_ocr_crops(tmp_path: Pa
 
 
 def test_synthetic_template_partition_is_exact_and_disjoint() -> None:
-    expected_train = ("dc_divider", "dc_multi_branch_isrc", "ac_rc_lowpass", "ac_rlc_bandpass")
+    expected_train = (
+        "dc_divider",
+        "dc_multi_branch_isrc",
+        "dc_rl_two_branch_crossover",
+        "ac_rc_lowpass",
+        "ac_rlc_bandpass",
+        "ac_shunt_rl_isrc_crossover",
+    )
     expected_val = ("ac_rl_highpass", "ac_rlc_notch")
     expected_test = ("dc_bridge_with_crossover", "ac_parallel_rlc_with_junction_and_crossover")
     assert SYNTHETIC_TEMPLATE_SPLITS["train"] == expected_train
@@ -462,6 +469,25 @@ def test_synthetic_template_partition_is_exact_and_disjoint() -> None:
     assert not (set(expected_train) & set(expected_val))
     assert not (set(expected_train) & set(expected_test))
     assert not (set(expected_val) & set(expected_test))
+
+    # Train templates must cover vertical inductor, IAC, and crossover (closing m2-l4-v1 gaps).
+    import random
+
+    from training.synthetic.templates import build_template
+
+    rng = random.Random(0)
+    train_instances = [build_template(name, rng) for name in expected_train]
+    assert any(
+        comp.type is ComponentType.INDUCTOR and comp.orientation == "v"
+        for inst in train_instances
+        for comp in inst.components
+    ), "Train split must include vertical inductor instances."
+    assert any(
+        comp.type is ComponentType.IAC for inst in train_instances for comp in inst.components
+    ), "Train split must include IAC instances."
+    assert any(
+        len(inst.crossovers) > 0 for inst in train_instances
+    ), "Train split must include crossover instances."
 
 
 def test_template_disjoint_synthetic_builder_and_prepare_all_cli(tmp_path: Path) -> None:
@@ -859,4 +885,239 @@ def test_prepare_all_rejects_negative_synthetic_counts_unconditionally(tmp_path:
             synthetic_val=0,
             synthetic_test=-3,
         )
+
+
+def _save_exif_rotated_jpeg(path: Path, raw_w: int, raw_h: int, orientation: int = 6) -> Path:
+    """Save a JPEG with EXIF Orientation tag (6 = 90 deg CW -> displayed (raw_h, raw_w))."""
+    arr = np.full((raw_h, raw_w, 3), 245, dtype=np.uint8)
+    arr[10:30, 20:80] = (20, 20, 20)
+    img = Image.fromarray(arr, mode="RGB")
+    exif = img.getexif()
+    exif[274] = orientation
+    path.parent.mkdir(parents=True, exist_ok=True)
+    img.save(path, format="JPEG", exif=exif.tobytes())
+    return path
+
+
+def test_cghd_drafter_dir_negative_id_exif_size_and_mismatched_mask_drop(tmp_path: Path) -> None:
+    root = tmp_path / "cghd_real_layout"
+
+    # 1) drafter_-1 folder with EXIF orientation=6 (stored 320x240 -> displayed 240x320)
+    #    and matching mask size (240x320) -> mask kept.
+    d_neg = root / "drafter_-1"
+    img_neg = _save_exif_rotated_jpeg(d_neg / "images" / "sketch_001.jpg", 320, 240, orientation=6)
+    _write_voc_xml(
+        d_neg / "annotations" / "sketch_001.xml",
+        img_neg.name,
+        240,
+        320,
+        [("resistor", (20, 40, 120, 260))],
+    )
+    _write_mask(d_neg / "segmentation" / "sketch_001.png", width=240, height=320)
+
+    # 2) drafter_21 with mismatched mask dimensions (320x240 vs image 240x320) -> dropped.
+    d_val = root / "drafter_21"
+    img_val = _save_exif_rotated_jpeg(d_val / "images" / "sketch_002.jpg", 320, 240, orientation=6)
+    _write_voc_xml(
+        d_val / "annotations" / "sketch_002.xml",
+        img_val.name,
+        240,
+        320,
+        [("capacitor", (30, 50, 110, 220))],
+    )
+    _write_mask(d_val / "segmentation" / "sketch_002.png", width=320, height=240)
+
+    # 3) drafter_23 folder with C-2 filename override (folder drafter_23 takes precedence -> test).
+    d_test = root / "drafter_23"
+    _write_rgb(d_test / "images" / "C-2_D1_P1.jpg", width=320, height=240)
+    _write_voc_xml(
+        d_test / "annotations" / "C-2_D1_P1.xml",
+        "C-2_D1_P1.jpg",
+        320,
+        240,
+        [("inductor", (40, 60, 160, 110))],
+    )
+
+    samples = harmonize_cghd(root, val_drafters={21, 22}, test_drafters={23, 24})
+    by_drafter = {s.drafter_id: s for s in samples}
+    assert set(by_drafter) == {"cghd:-1", "cghd:21", "cghd:23"}
+
+    s_neg = by_drafter["cghd:-1"]
+    assert s_neg.split == "train"
+    assert s_neg.image_size == (240, 320)
+    assert s_neg.wire_mask_path is not None
+
+    s_val = by_drafter["cghd:21"]
+    assert s_val.split == "val"
+    assert s_val.image_size == (240, 320)
+    assert s_val.wire_mask_path is None  # mismatched mask dropped cleanly
+
+    s_test = by_drafter["cghd:23"]
+    assert s_test.split == "test"
+
+
+def test_digitize_hcd_official_nested_layout_merges_texts_and_circuit_fallback(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "dhcd_official"
+    data_root = root / "Digitize-HCD Dataset" / "Component Symbol and Text Label Data"
+    img_dir = data_root / "Circuit Diagram Images"
+    for idx in range(3):
+        _write_rgb(img_dir / f"circuit_{idx}.jpg", width=640, height=480)
+
+    comp_coco = {
+        "categories": [
+            {"id": 1, "name": "Resistor"},
+            {"id": 2, "name": "V-DC"},
+            {"id": 3, "name": "V-AC"},
+            {"id": 4, "name": "I-DC"},
+            {"id": 5, "name": "I-AC"},
+            {"id": 6, "name": "V-DC (one port)"},
+            {"id": 7, "name": "Wire Crossover"},
+            {"id": 8, "name": "GND"},
+        ],
+        "images": [
+            {"id": i, "file_name": f"circuit_{i}.jpg", "width": 640, "height": 480}
+            for i in range(3)
+        ],
+        "annotations": [
+            {"id": 1, "image_id": 0, "category_id": 1, "bbox": [40, 40, 80, 40]},
+            {"id": 2, "image_id": 0, "category_id": 2, "bbox": [140, 40, 60, 80]},
+            {"id": 3, "image_id": 0, "category_id": 3, "bbox": [220, 40, 60, 80]},
+            {"id": 4, "image_id": 0, "category_id": 4, "bbox": [300, 40, 60, 80]},
+            {"id": 5, "image_id": 0, "category_id": 5, "bbox": [380, 40, 60, 80]},
+            {"id": 6, "image_id": 0, "category_id": 6, "bbox": [460, 40, 60, 80]},
+            {"id": 7, "image_id": 0, "category_id": 7, "bbox": [40, 180, 50, 50]},
+            {"id": 8, "image_id": 0, "category_id": 8, "bbox": [120, 180, 40, 40]},
+            {"id": 9, "image_id": 1, "category_id": 1, "bbox": [40, 40, 80, 40]},
+            {"id": 10, "image_id": 2, "category_id": 1, "bbox": [40, 40, 80, 40]},
+        ],
+    }
+    (data_root / "component_annotations.json").write_text(
+        json.dumps(comp_coco, indent=2), encoding="utf-8"
+    )
+    text_ann = {
+        "data_list": [
+            {
+                "file_name": "circuit_0.jpg",
+                "width": 640,
+                "height": 480,
+                "instances": [
+                    {
+                        "bbox": [50, 10, 110, 35],
+                        "polygon": [50, 10, 110, 10, 110, 35, 50, 35],
+                        "text": "10kΩ",
+                    },
+                    {
+                        "bbox": [150, 10, 200, 35],
+                        "polygon": [150, 10, 200, 10, 200, 35, 150, 35],
+                        "text": "5V",
+                    },
+                ],
+            }
+        ]
+    }
+    (data_root / "text_annotations.json").write_text(
+        json.dumps(text_ann, indent=2), encoding="utf-8"
+    )
+
+    samples = harmonize_digitize_hcd(root, seed=42)
+    assert len(samples) == 3
+    validate_drafter_disjoint(samples)
+    assert all("digitize_hcd_no_public_volunteer_id" in s.caveats for s in samples)
+
+    s0 = next(s for s in samples if s.sample_id == "dhcd_circuit_0")
+    assert s0.drafter_id == "digitize_hcd:circuit_0"
+    assert [t.raw_text for t in s0.texts] == ["10kΩ", "5V"]
+    det_types = [d.type for d in s0.detections]
+    assert det_types == [
+        ComponentType.RESISTOR,
+        ComponentType.VDC,
+        ComponentType.VAC,
+        ComponentType.IDC,
+        ComponentType.IAC,
+        ComponentType.UNSUPPORTED_SYMBOL,  # V-DC (one port) refused explicitly
+        ComponentType.CROSSOVER,
+        ComponentType.GND,
+        ComponentType.TEXT,
+        ComponentType.TEXT,
+    ]
+
+
+def test_export_unet_cghd_white_bg_inversion_and_ocr_exif_transpose(tmp_path: Path) -> None:
+    from training.datasets.schema import (
+        HarmonizedSample,
+        export_ocr_crops_dataset,
+        export_unet_wire_dataset,
+    )
+
+    from ink2sim.domain.ir import TextDetection
+
+    # CGHD white-bg mask (black ink on white background, mean > 127) must be inverted on export.
+    img_inv = _save_exif_rotated_jpeg(tmp_path / "raw" / "c1.jpg", 320, 240, orientation=6)
+    white_bg_mask = np.full((320, 240), 255, dtype=np.uint8)
+    white_bg_mask[100:105, 40:200] = 0
+    mask_inv_path = tmp_path / "raw" / "c1_mask.png"
+    Image.fromarray(white_bg_mask, mode="L").save(mask_inv_path)
+
+    # Already black-bg CGHD mask (white ink on black, mean < 127) stays uninverted.
+    img_ok = _write_rgb(tmp_path / "raw" / "c2.jpg", width=240, height=320)
+    mask_ok_path = _write_mask(tmp_path / "raw" / "c2_mask.png", width=240, height=320)
+
+    samples = [
+        HarmonizedSample(
+            sample_id="cghd_c1",
+            dataset_name="cghd",
+            split="train",
+            drafter_id="cghd:1",
+            template_id=None,
+            image_path=img_inv,
+            image_size=(240, 320),
+            detections=[],
+            # Box at y=[260, 300] only valid after EXIF transpose (height=320, not raw 240).
+            texts=[
+                TextDetection(
+                    raw_text="4.7kΩ", bbox=(40.0, 260.0, 120.0, 300.0), confidence=1.0
+                )
+            ],
+            wire_mask_path=mask_inv_path,
+        ),
+        HarmonizedSample(
+            sample_id="cghd_c2",
+            dataset_name="cghd",
+            split="val",
+            drafter_id="cghd:21",
+            template_id=None,
+            image_path=img_ok,
+            image_size=(240, 320),
+            detections=[],
+            texts=[],
+            wire_mask_path=mask_ok_path,
+        ),
+    ]
+
+    unet_manifest = export_unet_wire_dataset(samples, tmp_path / "unet_out")
+    unet_data = json.loads(unet_manifest.read_text(encoding="utf-8"))
+    exported_inv_mask = tmp_path / "unet_out" / unet_data["splits"]["train"][0]["mask"]
+    with Image.open(exported_inv_mask) as m:
+        arr_inv = np.asarray(m.convert("L"), dtype=np.uint8)
+    assert float(arr_inv.mean()) < 127.0
+    assert arr_inv[102, 100] == 255
+    assert arr_inv[0, 0] == 0
+
+    exported_ok_mask = tmp_path / "unet_out" / unet_data["splits"]["val"][0]["mask"]
+    with Image.open(exported_ok_mask) as m:
+        arr_ok = np.asarray(m.convert("L"), dtype=np.uint8)
+    assert float(arr_ok.mean()) < 127.0
+
+    ocr_manifest = export_ocr_crops_dataset(samples, tmp_path / "ocr_out")
+    ocr_data = json.loads(ocr_manifest.read_text(encoding="utf-8"))
+    assert ocr_data["splits"]["train"]["count"] == 1
+    row_txt = (tmp_path / "ocr_out" / "labels" / "train.jsonl").read_text(encoding="utf-8").strip()
+    row = json.loads(row_txt)
+    with Image.open(tmp_path / "ocr_out" / row["image"]) as crop_img:
+        cw, ch = crop_img.size
+    # Padded bbox (40..120, 260..300) -> ~96x48; would clip to 0 height without EXIF transpose.
+    assert cw >= 80 and ch >= 40
+
 

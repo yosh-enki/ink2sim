@@ -12,6 +12,10 @@ from typing import Any
 from training.datasets.cghd import harmonize_cghd
 from training.datasets.circuit1k import harmonize_circuit1k
 from training.datasets.digitize_hcd import harmonize_digitize_hcd
+from training.datasets.port_crops import (
+    build_port_crops_dataset,
+    resolve_digitize_port_root,
+)
 from training.datasets.schema import (
     HarmonizedSample,
     export_eval_manifest,
@@ -34,6 +38,8 @@ def prepare_all(
     synthetic_test: int = 100,
     seed: int = 42,
     degraded_ratio: float = 0.7,
+    export_port_crops: bool = False,
+    port_crops_max_per_class: int | None = None,
 ) -> dict[str, Any]:
     """Harmonize all enabled datasets, enforce zero leakage, and export unified artifacts."""
     for name, count in (
@@ -78,6 +84,21 @@ def prepare_all(
     unet_manifest = export_unet_wire_dataset(all_samples, root / "unet_wire")
     ocr_manifest = export_ocr_crops_dataset(all_samples, root / "parseq_ocr")
 
+    port_crops_manifest: Path | None = None
+    if export_port_crops:
+        digitize_port_root = (
+            resolve_digitize_port_root(Path(digitize_dir)) if digitize_dir is not None else None
+        )
+        kp_samples = [s for s in all_samples if s.has_keypoints]
+        if digitize_port_root is not None or kp_samples:
+            port_crops_manifest = build_port_crops_dataset(
+                root / "port_crops",
+                digitize_port_dir=digitize_port_root,
+                synthetic_samples=kp_samples or None,
+                max_digitize_per_class=port_crops_max_per_class,
+                seed=seed,
+            )
+
     eval_dir = root / "eval_manifests"
     eval_dir.mkdir(parents=True, exist_ok=True)
     eval_paths: dict[str, str] = {}
@@ -110,17 +131,21 @@ def prepare_all(
             if caveat not in ds_caveats:
                 ds_caveats.append(caveat)
 
+    exports_dict: dict[str, Any] = {
+        "yolo_pose": str(yolo_yaml),
+        "unet_wire": str(unet_manifest),
+        "parseq_ocr": str(ocr_manifest),
+        "eval_manifests": eval_paths,
+    }
+    if port_crops_manifest is not None:
+        exports_dict["port_crops"] = str(port_crops_manifest)
+
     summary: dict[str, Any] = {
         "total_samples": len(all_samples),
         "split_totals": dict(sorted(split_totals.items())),
         "datasets": counts_by_dataset,
         "caveats_by_dataset": caveats_by_dataset,
-        "exports": {
-            "yolo_pose": str(yolo_yaml),
-            "unet_wire": str(unet_manifest),
-            "parseq_ocr": str(ocr_manifest),
-            "eval_manifests": eval_paths,
-        },
+        "exports": exports_dict,
     }
     (root / "summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
     return summary
@@ -158,6 +183,17 @@ def _build_parser() -> argparse.ArgumentParser:
         default=0.7,
         help="Fraction of synthetic samples passed through CameraDegradationAugmenter.",
     )
+    parser.add_argument(
+        "--export-port-crops",
+        action="store_true",
+        help="Also export CropPortHead manifest from Digitize-HCD + synthetic keypoints.",
+    )
+    parser.add_argument(
+        "--port-crops-max-per-class",
+        type=int,
+        default=None,
+        help="Optional per-class cap on Digitize-HCD port crops when --export-port-crops is set.",
+    )
     return parser
 
 
@@ -174,6 +210,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         synthetic_test=args.synthetic_test,
         seed=args.seed,
         degraded_ratio=args.degraded_ratio,
+        export_port_crops=args.export_port_crops,
+        port_crops_max_per_class=args.port_crops_max_per_class,
     )
     print(json.dumps(summary, indent=2))
     return 0

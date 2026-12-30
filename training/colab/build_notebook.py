@@ -26,8 +26,9 @@ Trains, exports (opset-17 single-file ONNX), FP32-parity-checks, and packages th
 2. **Wire Stroke Segmenter:** `U-Net++` (`mobilenet_v3_large`, `tile_size=256`, BCE+Dice, **MIT**).
 3. **Engineering OCR:** `PARSeq` ViT (`vit_tiny_patch16_224`, `32x128`, 74-char engineering
    charset, **Apache-2.0**).
-4. **Optional Contingency:** `CropPortHead` (`mobilenetv3_large_100`, `320x320` -> `80x80`
-   heatmaps) if real-camera Port `OKS < 0.75`.
+4. **2nd-Stage Port Localizer (`CropPortHead`):** `mobilenetv3_large_100` (`320x320` -> `80x80`
+   heatmaps, **Apache-2.0**) trained on Digitize-HCD `Component Port Location Data` + synthetic
+   crops to supply real-camera terminal keypoints where full-circuit labels have `v=0`.
 
 **Runtime requirement:** Select **GPU -> L4 (24 GB VRAM)** in Colab before running."""
         ),
@@ -115,8 +116,8 @@ RAW_CGHD_DIR = DRIVE_ROOT / "datasets_raw" / "cghd"
 RAW_DIGITIZE_DIR = DRIVE_ROOT / "datasets_raw" / "digitize_hcd"
 RAW_CIRCUIT1K_DIR = DRIVE_ROOT / "datasets_raw" / "circuit1k"
 
-# Optional contingency dataset (used only if TRAIN_PORT_HEAD_CONTINGENCY = True)
-PORT_HEAD_DATA_DIR = DRIVE_ROOT / "datasets_raw" / "digitize_hcd_port_crops"
+# Optional override if pre-built port-crops manifest already exists; otherwise built in Section 3.
+PORT_HEAD_DATA_DIR = Path("/content/ink2sim_work/prepared/port_crops")
 
 # Working & artifact directories
 PREPARED_DIR = Path("/content/ink2sim_work/prepared")
@@ -125,8 +126,8 @@ MODELS_OUT_DIR = Path("/content/ink2sim_work/models_bundle")
 BUNDLE_ARCHIVE = Path("/content/ink2sim_models_bundle.tar.gz")
 
 SEED = 42
-BUNDLE_VERSION = "m2-l4-v1"
-SYNTHETIC_TRAIN = 600
+BUNDLE_VERSION = "m2-l4-v2"
+SYNTHETIC_TRAIN = 900
 SYNTHETIC_VAL = 100
 SYNTHETIC_TEST = 100
 DEGRADED_RATIO = 0.7
@@ -143,7 +144,11 @@ UNET_TILE_SIZE = 256
 PARSEQ_EPOCHS = 30
 PARSEQ_BATCH = 64
 
-TRAIN_PORT_HEAD_CONTINGENCY = False
+# Enabled by default in m2-l4-v2 so real circuits (CGHD/Digitize-HCD) get port keypoints.
+TRAIN_PORT_HEAD_CONTINGENCY = True
+PORT_HEAD_EPOCHS = 30
+PORT_HEAD_BATCH = 64
+PORT_HEAD_MAX_PER_CLASS = 2500
 
 cghd_dir = RAW_CGHD_DIR if RAW_CGHD_DIR.is_dir() else None
 digitize_dir = RAW_DIGITIZE_DIR if RAW_DIGITIZE_DIR.is_dir() else None
@@ -177,12 +182,16 @@ dataset_summary = prepare_all(
     synthetic_test=SYNTHETIC_TEST,
     seed=SEED,
     degraded_ratio=DEGRADED_RATIO,
+    export_port_crops=TRAIN_PORT_HEAD_CONTINGENCY,
+    port_crops_max_per_class=PORT_HEAD_MAX_PER_CLASS,
 )
 print(json.dumps(dataset_summary, indent=2))
 
 YOLO_DATA_YAML = Path(dataset_summary["exports"]["yolo_pose"])
 UNET_DATA_DIR = Path(dataset_summary["exports"]["unet_wire"]).parent
-PARSEQ_DATA_DIR = Path(dataset_summary["exports"]["parseq_ocr"]).parent"""
+PARSEQ_DATA_DIR = Path(dataset_summary["exports"]["parseq_ocr"]).parent
+if "port_crops" in dataset_summary["exports"]:
+    PORT_HEAD_DATA_DIR = Path(dataset_summary["exports"]["port_crops"]).parent"""
         ),
         new_markdown_cell(
             """## 4. Train & Export `YOLO26s-Pose` (Detector + Ordered Terminal Keypoints)
@@ -318,11 +327,13 @@ print("PARSeq ONNX parity:", asdict(parseq_parity))
 assert parseq_parity.passed, f"PARSeq ONNX parity failed: {parseq_parity}" """.rstrip()
         ),
         new_markdown_cell(
-            """## 7. Optional Contingency: Decoupled `CropPortHead` (`320x320` -> `80x80`)
+            """## 7. Train & Export `CropPortHead` (`320x320` -> `80x80` Port Heatmaps)
 
-Leave `TRAIN_PORT_HEAD_CONTINGENCY = False` unless `M2b` evaluation reports real-camera Port
-`OKS < 0.75`. When enabled, trains `PortHeatmapModel` (`mobilenetv3_large_100`) on Digitize-HCD
-port crops and exports `port_head.onnx` with FP32 parity (`max_abs_diff <= 1e-4`)."""
+Enabled by default in `m2-l4-v2` (`TRAIN_PORT_HEAD_CONTINGENCY = True`) because full-circuit
+CGHD and Digitize-HCD labels lack terminal keypoints (`v=0`). Trains `PortHeatmapModel`
+(`mobilenetv3_large_100`) with bbox-jitter and camera degradation augmentation on Digitize-HCD
+`Component Port Location Data` + synthetic crops, exports `port_head.onnx`, and verifies FP32
+parity (`max_abs_diff <= 1e-4`)."""
         ),
         new_code_cell(
             """from dataclasses import asdict
@@ -350,11 +361,12 @@ if TRAIN_PORT_HEAD_CONTINGENCY:
         crop_size=320,
         heatmap_size=80,
         num_ports=4,
-        epochs=30,
-        batch_size=16,
+        epochs=PORT_HEAD_EPOCHS,
+        batch_size=PORT_HEAD_BATCH,
         lr=1e-3,
         seed=SEED,
         device="cuda",
+        augment=True,
     )
     port_ckpt_path = train_port_head(port_cfg)
     port_onnx_path = MODELS_OUT_DIR / "port_head.onnx"
@@ -408,6 +420,8 @@ training_info = {
     "unet_tile_size": UNET_TILE_SIZE,
     "parseq_epochs": PARSEQ_EPOCHS,
     "port_head_enabled": bool(port_onnx_path is not None),
+    "port_head_epochs": PORT_HEAD_EPOCHS if port_onnx_path is not None else 0,
+    "port_head_max_per_class": PORT_HEAD_MAX_PER_CLASS if port_onnx_path is not None else None,
     "parity_reports": parity_summary,
 }
 

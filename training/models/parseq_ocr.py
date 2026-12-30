@@ -462,17 +462,20 @@ def train_parseq_ocr(cfg: ParseqTrainConfig) -> Path:
         seed=cfg.seed,
     )
 
+    dl_workers = 2 if (device.type == "cuda" and not cfg.smoke) else 0
     train_loader: DataLoader[tuple[torch.Tensor, torch.Tensor, str]] = DataLoader(
         train_ds,
         batch_size=min(cfg.batch_size, len(train_ds)),
         shuffle=True,
-        num_workers=0,
+        num_workers=dl_workers,
+        pin_memory=(device.type == "cuda"),
     )
     val_loader: DataLoader[tuple[torch.Tensor, torch.Tensor, str]] = DataLoader(
         val_ds,
         batch_size=min(cfg.batch_size, len(val_ds)),
         shuffle=False,
-        num_workers=0,
+        num_workers=dl_workers,
+        pin_memory=(device.type == "cuda"),
     )
 
     model = ParseqEngineeringModel(

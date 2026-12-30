@@ -1005,16 +1005,268 @@ def _make_ac_parallel_rlc_with_junction_and_crossover(
     )
 
 
+def _make_ac_shunt_rl_isrc_crossover(rng: random.Random) -> CircuitTemplateInstance:
+    """Train-only AC current-source RLC circuit with vertical inductor and crossover."""
+    i_val, i_lbl = rng.choice(_IAC_VALUES)
+    l1_val, l1_lbl = rng.choice(_L_AC)
+    r1_val, r1_lbl = rng.choice(_R_LOW)
+    r2_val, r2_lbl = rng.choice(_R_MID)
+    c1_val, c1_lbl = rng.choice(_C_AC)
+
+    components = [
+        ComponentSpec(
+            id="I1",
+            refdes="I1",
+            type=ComponentType.IAC,
+            cx=140,
+            cy=410,
+            orientation="v",
+            pin_nets=("0", "n_in"),
+            flip_polarity=True,  # tail (bottom) = 0, head (top) = n_in
+            label_sides=("left", "right"),
+            dc_value_si=0.0,
+            ac_mag_si=i_val,
+            display_value=i_lbl,
+        ),
+        ComponentSpec(
+            id="R1",
+            refdes="R1",
+            type=ComponentType.RESISTOR,
+            cx=350,
+            cy=140,
+            orientation="h",
+            pin_nets=("n_in", "n_mid"),
+            label_sides=("above", "below"),
+            resistor_style=_pick_style(rng),
+            value_si=r1_val,
+            display_value=r1_lbl,
+        ),
+        ComponentSpec(
+            id="L1",
+            refdes="L1",
+            type=ComponentType.INDUCTOR,
+            cx=360,
+            cy=410,
+            orientation="v",
+            pin_nets=("n_in", "0"),
+            label_sides=("left", "right"),
+            value_si=l1_val,
+            display_value=l1_lbl,
+        ),
+        ComponentSpec(
+            id="R2",
+            refdes="R2",
+            type=ComponentType.RESISTOR,
+            cx=600,
+            cy=410,
+            orientation="v",
+            pin_nets=("n_mid", "0"),
+            label_sides=("left", "right"),
+            resistor_style=_pick_style(rng),
+            value_si=r2_val,
+            display_value=r2_lbl,
+        ),
+        ComponentSpec(
+            id="C1",
+            refdes="C1",
+            type=ComponentType.CAPACITOR,
+            cx=820,
+            cy=410,
+            orientation="v",
+            pin_nets=("n_in", "0"),
+            label_sides=("left", "right"),
+            value_si=c1_val,
+            display_value=c1_lbl,
+        ),
+        ComponentSpec(
+            id="G1",
+            refdes="G1",
+            type=ComponentType.GND,
+            cx=140,
+            cy=630,
+            orientation="v",
+            pin_nets=("0",),
+        ),
+    ]
+    wires = [
+        # Main n_in horizontal bus crosses vertical n_mid drop at (600, 270).
+        WireSegment(((140, 374), (140, 270), (820, 270), (820, 374)), "n_in"),
+        WireSegment(((140, 270), (140, 140), (314, 140)), "n_in"),
+        WireSegment(((360, 270), (360, 374)), "n_in"),
+        WireSegment(((386, 140), (600, 140), (600, 374)), "n_mid"),
+        WireSegment(((140, 446), (140, 580), (820, 580), (820, 446)), "0"),
+        WireSegment(((360, 446), (360, 580)), "0"),
+        WireSegment(((600, 446), (600, 580)), "0"),
+        WireSegment(((140, 580), (140, 630)), "0"),
+    ]
+    return CircuitTemplateInstance(
+        template_name="ac_shunt_rl_isrc_crossover",
+        analysis_mode=AnalysisMode.BOTH,
+        width=CANVAS_WIDTH,
+        height=CANVAS_HEIGHT,
+        components=components,
+        wires=wires,
+        junctions=[
+            JunctionSpec(140, 270),
+            JunctionSpec(360, 270),
+            JunctionSpec(360, 580),
+            JunctionSpec(600, 580),
+        ],
+        crossovers=[CrossoverSpec(600, 270, style=_pick_crossing_style(rng))],
+    )
+
+
+def _make_dc_rl_two_branch_crossover(rng: random.Random) -> CircuitTemplateInstance:
+    """Train-only DC voltage-source RL network with two vertical inductors and crossover."""
+    v_val, v_lbl = rng.choice(_VDC_VALUES)
+    r1_val, r1_lbl = rng.choice(_R_LOW)
+    r2_val, r2_lbl = rng.choice(_R_HIGH)
+    r3_val, r3_lbl = rng.choice(_R_MID)
+    r4_val, r4_lbl = rng.choice(_R_MID)
+    l1_val, l1_lbl = rng.choice(_L_VALUES)
+    l2_val, l2_lbl = rng.choice(_L_VALUES)
+
+    components = [
+        ComponentSpec(
+            id="V1",
+            refdes="V1",
+            type=ComponentType.VDC,
+            cx=140,
+            cy=400,
+            orientation="v",
+            pin_nets=("n_src", "0"),
+            label_sides=("left", "right"),
+            dc_value_si=v_val,
+            display_value=v_lbl,
+        ),
+        ComponentSpec(
+            id="R1",
+            refdes="R1",
+            type=ComponentType.RESISTOR,
+            cx=290,
+            cy=160,
+            orientation="h",
+            pin_nets=("n_src", "n_a"),
+            label_sides=("above", "below"),
+            resistor_style=_pick_style(rng),
+            value_si=r1_val,
+            display_value=r1_lbl,
+        ),
+        ComponentSpec(
+            id="R3",
+            refdes="R3",
+            type=ComponentType.RESISTOR,
+            cx=585,
+            cy=160,
+            orientation="h",
+            pin_nets=("n_a", "n_c"),
+            label_sides=("above", "below"),
+            resistor_style=_pick_style(rng),
+            value_si=r3_val,
+            display_value=r3_lbl,
+        ),
+        ComponentSpec(
+            id="L1",
+            refdes="L1",
+            type=ComponentType.INDUCTOR,
+            cx=460,
+            cy=280,
+            orientation="v",
+            pin_nets=("n_a", "n_b"),
+            label_sides=("left", "right"),
+            value_si=l1_val,
+            display_value=l1_lbl,
+        ),
+        ComponentSpec(
+            id="R2",
+            refdes="R2",
+            type=ComponentType.RESISTOR,
+            cx=460,
+            cy=495,
+            orientation="v",
+            pin_nets=("n_b", "0"),
+            label_sides=("left", "right"),
+            resistor_style=_pick_style(rng),
+            value_si=r2_val,
+            display_value=r2_lbl,
+        ),
+        ComponentSpec(
+            id="L2",
+            refdes="L2",
+            type=ComponentType.INDUCTOR,
+            cx=695,
+            cy=495,
+            orientation="v",
+            pin_nets=("n_c", "0"),
+            label_sides=("left", "right"),
+            value_si=l2_val,
+            display_value=l2_lbl,
+        ),
+        ComponentSpec(
+            id="R4",
+            refdes="R4",
+            type=ComponentType.RESISTOR,
+            cx=885,
+            cy=495,
+            orientation="v",
+            pin_nets=("n_b", "0"),
+            label_sides=("left", "right"),
+            resistor_style=_pick_style(rng),
+            value_si=r4_val,
+            display_value=r4_lbl,
+        ),
+        ComponentSpec(
+            id="G1",
+            refdes="G1",
+            type=ComponentType.GND,
+            cx=140,
+            cy=640,
+            orientation="v",
+            pin_nets=("0",),
+        ),
+    ]
+    wires = [
+        WireSegment(((140, 364), (140, 160), (254, 160)), "n_src"),
+        WireSegment(((326, 160), (549, 160)), "n_a"),
+        WireSegment(((460, 160), (460, 244)), "n_a"),
+        # n_b horizontal branch crosses vertical n_c drop at (695, 390).
+        WireSegment(((460, 316), (460, 459)), "n_b"),
+        WireSegment(((460, 390), (885, 390), (885, 459)), "n_b"),
+        WireSegment(((621, 160), (695, 160), (695, 459)), "n_c"),
+        WireSegment(((140, 436), (140, 600), (885, 600), (885, 531)), "0"),
+        WireSegment(((460, 531), (460, 600)), "0"),
+        WireSegment(((695, 531), (695, 600)), "0"),
+        WireSegment(((140, 600), (140, 640)), "0"),
+    ]
+    return CircuitTemplateInstance(
+        template_name="dc_rl_two_branch_crossover",
+        analysis_mode=AnalysisMode.OP,
+        width=CANVAS_WIDTH,
+        height=CANVAS_HEIGHT,
+        components=components,
+        wires=wires,
+        junctions=[
+            JunctionSpec(460, 160),
+            JunctionSpec(460, 390),
+            JunctionSpec(460, 600),
+            JunctionSpec(695, 600),
+        ],
+        crossovers=[CrossoverSpec(695, 390, style=_pick_crossing_style(rng))],
+    )
+
+
 TemplateBuilder = Callable[[random.Random], CircuitTemplateInstance]
 
 RLC_TEMPLATES: dict[str, TemplateBuilder] = {
     "dc_divider": _make_dc_divider,
     "dc_bridge_with_crossover": _make_dc_bridge_with_crossover,
     "dc_multi_branch_isrc": _make_dc_multi_branch_isrc,
+    "dc_rl_two_branch_crossover": _make_dc_rl_two_branch_crossover,
     "ac_rc_lowpass": _make_ac_rc_lowpass,
     "ac_rl_highpass": _make_ac_rl_highpass,
     "ac_rlc_bandpass": _make_ac_rlc_bandpass,
     "ac_rlc_notch": _make_ac_rlc_notch,
+    "ac_shunt_rl_isrc_crossover": _make_ac_shunt_rl_isrc_crossover,
     "ac_parallel_rlc_with_junction_and_crossover": (
         _make_ac_parallel_rlc_with_junction_and_crossover
     ),

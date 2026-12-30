@@ -14,7 +14,7 @@ from typing import Any, Literal
 
 import numpy as np
 import yaml
-from PIL import Image
+from PIL import Image, ImageOps
 
 from ink2sim.domain.analysis import SimulationResult
 from ink2sim.domain.ir import CircuitIR, TextDetection
@@ -164,20 +164,32 @@ _DIGITIZE_HCD_CLASS_MAP: dict[str, ComponentType] = {
     "dc voltage source": ComponentType.VDC,
     "dc_voltage_source": ComponentType.VDC,
     "voltage.dc": ComponentType.VDC,
+    "v_dc": ComponentType.VDC,
+    "v-dc": ComponentType.VDC,
     "vdc": ComponentType.VDC,
     "battery": ComponentType.VDC,
     "ac voltage source": ComponentType.VAC,
     "ac_voltage_source": ComponentType.VAC,
     "voltage.ac": ComponentType.VAC,
+    "v_ac": ComponentType.VAC,
+    "v-ac": ComponentType.VAC,
     "vac": ComponentType.VAC,
     "dc current source": ComponentType.IDC,
     "dc_current_source": ComponentType.IDC,
     "current.dc": ComponentType.IDC,
+    "i_dc": ComponentType.IDC,
+    "i-dc": ComponentType.IDC,
     "idc": ComponentType.IDC,
     "ac current source": ComponentType.IAC,
     "ac_current_source": ComponentType.IAC,
     "current.ac": ComponentType.IAC,
+    "i_ac": ComponentType.IAC,
+    "i-ac": ComponentType.IAC,
     "iac": ComponentType.IAC,
+    "v-dc (one port)": ComponentType.UNSUPPORTED_SYMBOL,
+    "v_dc_(one_port)": ComponentType.UNSUPPORTED_SYMBOL,
+    "v-dc (one-port)": ComponentType.UNSUPPORTED_SYMBOL,
+    "v_dc_one_port": ComponentType.UNSUPPORTED_SYMBOL,
     "ground": ComponentType.GND,
     "gnd": ComponentType.GND,
     "wire crossover": ComponentType.CROSSOVER,
@@ -463,7 +475,20 @@ def export_unet_wire_dataset(samples: Sequence[HarmonizedSample], out_dir: Path)
         rel_img = f"images/{sample.split}/{stem}{img_ext}"
         rel_mask = f"masks/{sample.split}/{stem}{mask_ext}"
         _link_or_copy(sample.image_path, out_path / rel_img)
-        _link_or_copy(sample.wire_mask_path, out_path / rel_mask)
+        if sample.dataset_name == "cghd":
+            with Image.open(sample.wire_mask_path) as m_img:
+                m_transposed = ImageOps.exif_transpose(m_img)
+                m_arr = np.asarray(m_transposed.convert("L"), dtype=np.uint8)
+            if float(m_arr.mean()) > 127.0:
+                rel_mask = f"masks/{sample.split}/{stem}.png"
+                inv_mask = ((m_arr < 128).astype(np.uint8)) * 255
+                dst_mask = out_path / rel_mask
+                dst_mask.parent.mkdir(parents=True, exist_ok=True)
+                Image.fromarray(inv_mask, mode="L").save(dst_mask)
+            else:
+                _link_or_copy(sample.wire_mask_path, out_path / rel_mask)
+        else:
+            _link_or_copy(sample.wire_mask_path, out_path / rel_mask)
 
         records_by_split[sample.split].append(
             {
@@ -511,7 +536,8 @@ def export_ocr_crops_dataset(samples: Sequence[HarmonizedSample], out_dir: Path)
         seen_stems.add(key)
 
         with Image.open(sample.image_path) as img:
-            arr = np.asarray(img.convert("RGB"), dtype=np.uint8)
+            transposed = ImageOps.exif_transpose(img)
+            arr = np.asarray(transposed.convert("RGB"), dtype=np.uint8)
         img_h, img_w = arr.shape[:2]
 
         for idx, txt in non_empty:
