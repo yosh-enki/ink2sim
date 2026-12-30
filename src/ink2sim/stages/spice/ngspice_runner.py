@@ -19,8 +19,9 @@ from ink2sim.domain.analysis import (
     DcOpResult,
     SimulationResult,
 )
-from ink2sim.domain.ir import CircuitIR
+from ink2sim.domain.ir import CircuitIR, ErcReport
 from ink2sim.domain.registry import ComponentType
+from ink2sim.ports.stages import ErcValidatorPort
 from ink2sim.stages.spice.compiler import CompiledNetlist, SpiceNetlistCompiler
 from ink2sim.stages.spice.erc import ANNOTATION_TYPES, StaticPhysicsErcValidator
 from ink2sim.stages.spice.raw_parser import (
@@ -28,6 +29,41 @@ from ink2sim.stages.spice.raw_parser import (
     compute_cutoff_frequencies_hz,
     parse_ngspice_raw,
 )
+
+
+def validate_with_ac_bleed_policy(
+    erc_validator: ErcValidatorPort,
+    circuit_ir: CircuitIR,
+    *,
+    analysis_mode: AnalysisMode,
+    bleed_floating_ac: bool,
+) -> tuple[CircuitIR, ErcReport, bool, list[str]]:
+    """Validate ``circuit_ir`` with the shared ``BOTH`` + ``bleed_floating_ac`` fallback.
+
+    Returns ``(canon_ir, erc_report, skip_op_for_floating_ac, floating_ac_nodes)``.
+    """
+    canon_ir, erc_report = erc_validator.validate(
+        circuit_ir,
+        analysis_mode=analysis_mode,
+        bleed_floating_ac=bleed_floating_ac,
+    )
+    if erc_report.passed:
+        return canon_ir, erc_report, False, []
+
+    blocking = [d for d in erc_report.diagnostics if d.severity == "error"]
+    only_floating_dc = bool(blocking) and all(
+        d.code == "NO_DC_PATH_TO_GROUND" for d in blocking
+    )
+    if analysis_mode == AnalysisMode.BOTH and bleed_floating_ac and only_floating_dc:
+        floating_ac_nodes = sorted({nid for d in blocking for nid in d.net_ids})
+        ac_ir, ac_report = erc_validator.validate(
+            circuit_ir,
+            analysis_mode=AnalysisMode.AC,
+            bleed_floating_ac=True,
+        )
+        return ac_ir, ac_report, ac_report.passed, floating_ac_nodes
+
+    return canon_ir, erc_report, False, []
 
 _CONVERGENCE_MARKERS: tuple[str, ...] = (
     "no convergence",
@@ -305,41 +341,21 @@ class NgspiceRunner:
     ) -> SimulationResult:
         """Validate ``circuit_ir`` with Static ERC and execute ``ngspice``."""
         t0 = time.perf_counter()
-        canon_ir, erc_report = self.erc_validator.validate(
-            circuit_ir,
-            analysis_mode=analysis_mode,
-            bleed_floating_ac=bleed_floating_ac,
-        )
-
-        skip_op_for_floating_ac = False
-        floating_ac_nodes: list[str] = []
-        if not erc_report.passed:
-            blocking = [d for d in erc_report.diagnostics if d.severity == "error"]
-            only_floating_dc = bool(blocking) and all(
-                d.code == "NO_DC_PATH_TO_GROUND" for d in blocking
+        canon_ir, erc_report, skip_op_for_floating_ac, floating_ac_nodes = (
+            validate_with_ac_bleed_policy(
+                self.erc_validator,
+                circuit_ir,
+                analysis_mode=analysis_mode,
+                bleed_floating_ac=bleed_floating_ac,
             )
-            if analysis_mode == AnalysisMode.BOTH and bleed_floating_ac and only_floating_dc:
-                floating_ac_nodes = sorted({nid for d in blocking for nid in d.net_ids})
-                canon_ir, erc_report = self.erc_validator.validate(
-                    circuit_ir,
-                    analysis_mode=AnalysisMode.AC,
-                    bleed_floating_ac=True,
-                )
-                if not erc_report.passed:
-                    return SimulationResult(
-                        converged=False,
-                        erc_report=erc_report,
-                        error_code="ERC_FAILED",
-                        elapsed_ms=self._elapsed_ms(t0),
-                    )
-                skip_op_for_floating_ac = True
-            else:
-                return SimulationResult(
-                    converged=False,
-                    erc_report=erc_report,
-                    error_code="ERC_FAILED",
-                    elapsed_ms=self._elapsed_ms(t0),
-                )
+        )
+        if not erc_report.passed:
+            return SimulationResult(
+                converged=False,
+                erc_report=erc_report,
+                error_code="ERC_FAILED",
+                elapsed_ms=self._elapsed_ms(t0),
+            )
 
         run_op = (
             analysis_mode in {AnalysisMode.OP, AnalysisMode.BOTH}

@@ -262,6 +262,22 @@ export const SchematicCanvas: React.FC<SchematicCanvasProps> = ({
   const clientToGrid = (clientX: number, clientY: number): [number, number] => {
     const svg = resolvedRef.current;
     if (!svg) return [2, 2];
+    if (typeof svg.createSVGPoint === "function" && typeof svg.getScreenCTM === "function") {
+      const ctm = svg.getScreenCTM();
+      if (ctm) {
+        try {
+          const pt = svg.createSVGPoint();
+          pt.x = clientX;
+          pt.y = clientY;
+          const svgPt = pt.matrixTransform(ctm.inverse());
+          if (Number.isFinite(svgPt.x) && Number.isFinite(svgPt.y)) {
+            return [Math.round(svgPt.x / GRID_PX), Math.round(svgPt.y / GRID_PX)];
+          }
+        } catch {
+          // Fall through to bounding-rect fallback if matrix is singular
+        }
+      }
+    }
     const rect = svg.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return [2, 2];
     const svgX = viewBox.x + ((clientX - rect.left) / rect.width) * viewBox.w;
@@ -430,6 +446,7 @@ export const SchematicCanvas: React.FC<SchematicCanvasProps> = ({
         onWheel={handleWheel}
         onPointerMove={handleSvgPointerMove}
         onPointerUp={handleSvgPointerUp}
+        onPointerCancel={() => setDragState(null)}
         onClick={handleBackgroundClick}
         onContextMenu={(e) => e.preventDefault()}
         onMouseLeave={() =>
@@ -660,6 +677,11 @@ export const SchematicCanvas: React.FC<SchematicCanvasProps> = ({
               }
               onPointerDown={(e) => {
                 if (toolMode === "probe" && e.button === 0) {
+                  try {
+                    e.currentTarget.setPointerCapture?.(e.pointerId);
+                  } catch {
+                    // Ignore in synthetic jsdom pointer events without active pointerId
+                  }
                   setDragState({
                     compId: comp.id,
                     startClientX: e.clientX,

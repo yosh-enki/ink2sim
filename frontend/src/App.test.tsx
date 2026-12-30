@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import App from "./App";
 import { apiClient } from "./api/client";
@@ -341,5 +341,134 @@ describe("App workbench integration", () => {
     fireEvent.change(modeSelect, { target: { value: "ip_baseline" } });
     await waitFor(() => expect(parseSpy).toHaveBeenCalledTimes(2));
     expect(parseSpy.mock.calls[1][2].pipelineMode).toBe("ip_baseline");
+  });
+
+  test("SketchOverlay preserves original port slot indices when slot 0 is occluded and uses SVG luminance mask for wire overlay", async () => {
+    const occludedXray = makeMockXray().map((art) =>
+      art.name === "detections_ports"
+        ? {
+            ...art,
+            metadata: {
+              detections: [
+                {
+                  type: "vdc",
+                  bbox: [100, 180, 180, 320],
+                  ports: [
+                    [140, 180, 0],
+                    [140, 320, 2],
+                  ],
+                  confidence: 0.96,
+                },
+              ],
+            },
+          }
+        : art
+    );
+    vi.spyOn(apiClient, "health").mockResolvedValue(mockHealthOnline);
+    vi.spyOn(apiClient, "listSamples").mockResolvedValue(mockSamples);
+    vi.spyOn(apiClient, "fetchSampleBlob").mockResolvedValue(new Blob(["png"], { type: "image/png" }));
+    vi.spyOn(apiClient, "parseAndSimulate").mockResolvedValue({
+      ...mockParseAndSim,
+      parse: { ...mockParseAndSim.parse, xray_artifacts: occludedXray },
+    });
+
+    render(<App />);
+    await screen.findByText(/CUDA/i);
+    fireEvent.click(screen.getByRole("button", { name: /Samples/i }));
+    fireEvent.click(await screen.findByText("AC RC Low-Pass Filter"));
+    await waitFor(() => expect(apiClient.parseAndSimulate).toHaveBeenCalled());
+
+    fireEvent.click(screen.getByRole("tab", { name: "sketch_overlay.png" }));
+    expect(screen.getByText("p1")).toBeInTheDocument();
+    expect(screen.queryByText("p0")).not.toBeInTheDocument();
+    expect(screen.getByTestId("wire-mask-overlay-rect")).toBeInTheDocument();
+  });
+
+  test("ignores stale out-of-order simulate responses and clears activeImage on CircuitIR JSON import", async () => {
+    vi.spyOn(apiClient, "health").mockResolvedValue(mockHealthOnline);
+    vi.spyOn(apiClient, "listSamples").mockResolvedValue(mockSamples);
+    vi.spyOn(apiClient, "fetchSampleBlob").mockResolvedValue(new Blob(["png"], { type: "image/png" }));
+    const parseSpy = vi.spyOn(apiClient, "parseAndSimulate").mockResolvedValue(mockParseAndSim);
+
+    let resolveFirst!: (val: typeof mockParseAndSim.simulation) => void;
+    let resolveSecond!: (val: typeof mockParseAndSim.simulation) => void;
+    let callNum = 0;
+    vi.spyOn(apiClient, "simulate").mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          callNum += 1;
+          if (callNum === 1) resolveFirst = resolve;
+          else resolveSecond = resolve;
+        })
+    );
+
+    const { container } = render(<App />);
+    await screen.findByText(/CUDA/i);
+    fireEvent.click(screen.getByRole("button", { name: /Samples/i }));
+    fireEvent.click(await screen.findByText("AC RC Low-Pass Filter"));
+    await waitFor(() => expect(parseSpy).toHaveBeenCalledTimes(1));
+
+    // Trigger two rapid Run calls; resolve 2nd BEFORE 1st
+    fireEvent.click(screen.getByRole("button", { name: /▶ Run/i }));
+    // Trigger 2nd via .op DC toggle (not disabled by busy)
+    fireEvent.click(screen.getByRole("button", { name: ".op DC" }));
+    await waitFor(() => expect(callNum).toBe(2));
+
+    await act(async () => {
+      resolveSecond({
+        ...mockParseAndSim.simulation,
+        netlist: "* SECOND_WINS",
+        dc_op: { node_voltages: { OUT: 7.77 }, branch_currents: {}, element_powers: {} },
+      });
+    });
+    expect(await screen.findByText("7.77 V")).toBeInTheDocument();
+
+    await act(async () => {
+      resolveFirst({
+        ...mockParseAndSim.simulation,
+        netlist: "* STALE_FIRST",
+        dc_op: { node_voltages: { OUT: 1.11 }, branch_currents: {}, element_powers: {} },
+      });
+    });
+    expect(screen.getByText("7.77 V")).toBeInTheDocument();
+    expect(screen.queryByText("1.11 V")).not.toBeInTheDocument();
+
+    // Import CircuitIR JSON -> must clear activeImage so switching pipeline mode does not re-parse old PNG
+    const jsonSimSpy = vi.spyOn(apiClient, "simulate").mockResolvedValue({
+      ...mockParseAndSim.simulation,
+      dc_op: { node_voltages: { OUT: 9.99 }, branch_currents: {}, element_powers: {} },
+    });
+    const jsonFile = new File([JSON.stringify(makeMockIr())], "custom.json", {
+      type: "application/json",
+    });
+    Object.defineProperty(jsonFile, "text", {
+      value: async () => JSON.stringify(makeMockIr()),
+    });
+    const fileInput = container.querySelector('input[type="file"]') as HTMLInputElement;
+    fireEvent.change(fileInput, { target: { files: [jsonFile] } });
+    await waitFor(() => expect(jsonSimSpy).toHaveBeenCalledTimes(1));
+    expect(await screen.findByText("9.99 V")).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText(/Pipeline mode/i), { target: { value: "ip_baseline" } });
+    expect(parseSpy).toHaveBeenCalledTimes(1);
+  });
+
+  test("displays dynamic ngspice version from health endpoint instead of hardcoded 45.2", async () => {
+    vi.spyOn(apiClient, "health").mockResolvedValue({
+      ...mockHealthOnline,
+      ngspice_version: "ngspice-44.2 : Circuit level simulation program",
+    });
+    vi.spyOn(apiClient, "listSamples").mockResolvedValue(mockSamples);
+    vi.spyOn(apiClient, "fetchSampleBlob").mockResolvedValue(new Blob(["png"], { type: "image/png" }));
+    vi.spyOn(apiClient, "parseAndSimulate").mockResolvedValue(mockParseAndSim);
+
+    render(<App />);
+    await screen.findByText(/CUDA/i);
+    fireEvent.click(screen.getByRole("button", { name: /Samples/i }));
+    fireEvent.click(await screen.findByText("AC RC Low-Pass Filter"));
+    await waitFor(() => expect(apiClient.parseAndSimulate).toHaveBeenCalled());
+
+    fireEvent.click(screen.getByRole("tab", { name: "netlist.cir" }));
+    expect(screen.getAllByText(/ngspice-44\.2/i).length).toBeGreaterThanOrEqual(2);
   });
 });

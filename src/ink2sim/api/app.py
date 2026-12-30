@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import subprocess
 from pathlib import Path
@@ -33,7 +34,12 @@ from ink2sim.pipeline.config import AssocMode, PipelineMode, WireMode
 from ink2sim.pipeline.orchestrator import PipelineOrchestrator, PipelineUnavailableError
 from ink2sim.stages.spice.compiler import SpiceNetlistCompiler
 from ink2sim.stages.spice.erc import StaticPhysicsErcValidator
-from ink2sim.stages.spice.ngspice_runner import NgspiceRunner
+from ink2sim.stages.spice.ngspice_runner import (
+    NgspiceRunner,
+    validate_with_ac_bleed_policy,
+)
+
+logger = logging.getLogger(__name__)
 
 MAX_UPLOAD_BYTES = 20 * 1024 * 1024
 
@@ -138,14 +144,20 @@ def create_app(
 ) -> FastAPI:
     """Create a FastAPI application with injected orchestrator and ngspice simulator."""
     if orchestrator is None:
-        env_models_dir = os.environ.get("INK2SIM_MODELS_DIR", "").strip()
-        resolved_models_dir = (
-            Path(models_dir)
-            if models_dir is not None
-            else (Path(env_models_dir) if env_models_dir else None)
-        )
-        if resolved_models_dir is not None:
-            orchestrator = PipelineOrchestrator.from_models_dir(resolved_models_dir)
+        if models_dir is not None:
+            orchestrator = PipelineOrchestrator.from_models_dir(Path(models_dir))
+        else:
+            env_models_dir = os.environ.get("INK2SIM_MODELS_DIR", "").strip()
+            if env_models_dir:
+                env_path = Path(env_models_dir)
+                if (env_path / "manifest.yaml").is_file():
+                    orchestrator = PipelineOrchestrator.from_models_dir(env_path)
+                else:
+                    logger.warning(
+                        "INK2SIM_MODELS_DIR=%s has no manifest.yaml; starting in Weights Offline "
+                        "mode (manual schematic editing & ngspice simulation remain available).",
+                        env_path,
+                    )
     sim = simulator or NgspiceRunner()
     erc_validator = getattr(sim, "erc_validator", None) or StaticPhysicsErcValidator()
     compiler = SpiceNetlistCompiler()
@@ -185,7 +197,8 @@ def create_app(
 
     @api.post("/api/v1/simulate", response_model=SimulationResult)
     def simulate(req: SimulateRequest) -> SimulationResult:
-        canon_ir, _ = erc_validator.validate(
+        canon_ir, _, _, _ = validate_with_ac_bleed_policy(
+            erc_validator,
             req.circuit_ir,
             analysis_mode=req.analysis_mode,
             bleed_floating_ac=req.bleed_floating_ac,
@@ -202,7 +215,8 @@ def create_app(
     @api.post("/api/v1/layout", response_model=LayoutResponse)
     def layout(req: LayoutRequest) -> LayoutResponse:
         base_ir = snap_sketch_to_schematic_grid(req.circuit_ir) if req.snap_grid else req.circuit_ir
-        canon_ir, erc_report = erc_validator.validate(
+        canon_ir, erc_report, _, _ = validate_with_ac_bleed_policy(
+            erc_validator,
             base_ir,
             analysis_mode=req.analysis_mode,
             bleed_floating_ac=req.bleed_floating_ac,
@@ -212,7 +226,8 @@ def create_app(
 
     @api.post("/api/v1/export/netlist", response_model=ExportNetlistResponse)
     def export_netlist(req: ExportNetlistRequest) -> ExportNetlistResponse:
-        canon_ir, erc_report = erc_validator.validate(
+        canon_ir, erc_report, _, _ = validate_with_ac_bleed_policy(
+            erc_validator,
             req.circuit_ir,
             analysis_mode=req.analysis_mode,
             bleed_floating_ac=req.bleed_floating_ac,

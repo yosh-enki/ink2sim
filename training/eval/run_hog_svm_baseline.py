@@ -209,8 +209,31 @@ def _render_markdown(report: dict[str, Any]) -> str:
     for cls_name, f1_val in full["test"]["per_class_f1"].items():
         lines.append(f"| `{cls_name}` | {f1_val:.4f} |")
 
+    rlc_expected = sorted(CLASS_ID_TO_TYPE[i].value for i in _RLC_CLASS_IDS)
+    full_expected = sorted(CLASS_ID_TO_TYPE[i].value for i in _NON_TEXT_SYMBOL_IDS)
+    rlc_missing_test = sorted(set(rlc_expected) - set(rlc["test_classes"]))
+    full_missing_test = sorted(set(full_expected) - set(full["test_classes"]))
+
+    rlc_missing_str = ", ".join(rlc_missing_test) or "none"
+    full_missing_str = ", ".join(full_missing_test) or "none"
+
     lines.extend(
         [
+            "",
+            "## Class Coverage & Scope Disclosure",
+            "",
+            f"- **RLC Suite (`0–7`):** `val` covers "
+            f"`{len(rlc['val_classes'])}/{len(rlc_expected)}` "
+            f"classes (`{', '.join(rlc['val_classes'])}`); `test` covers "
+            f"`{len(rlc['test_classes'])}/{len(rlc_expected)}` classes "
+            f"(missing in template-disjoint test split: `{rlc_missing_str}`).",
+            f"- **All Non-Text Suite (`0–7, 9–11`):** `val` covers "
+            f"`{len(full['val_classes'])}/{len(full_expected)}` classes; `test` covers "
+            f"`{len(full['test_classes'])}/{len(full_expected)}` classes "
+            f"(missing in template-disjoint test split: `{full_missing_str}`).",
+            "- **Synthetic-Only Scope:** Both suites evaluate on **camera-degraded synthetic "
+            "canonical glyphs** using oracle ground-truth bounding-box crops (no real CGHD / "
+            "Digitize-HCD handwriting crops), which explains the `1.0000` isolated-crop score.",
             "",
             "## Key IPPR & ML Comparison Takeaway",
             "",

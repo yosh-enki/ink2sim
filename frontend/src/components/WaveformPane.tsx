@@ -12,6 +12,7 @@ export interface WaveformPaneProps {
   analysisMode: AnalysisMode;
   simulation: SimulationResult | null;
   ir: CircuitIR;
+  ngspiceVersion?: string;
   traces: ProbeTrace[];
   showDcLabels: boolean;
   onToggleDcLabels: () => void;
@@ -25,6 +26,7 @@ export const WaveformPane: React.FC<WaveformPaneProps> = ({
   analysisMode,
   simulation,
   ir,
+  ngspiceVersion = "ngspice",
   traces,
   showDcLabels,
   onToggleDcLabels,
@@ -101,7 +103,7 @@ export const WaveformPane: React.FC<WaveformPaneProps> = ({
           >
             Upload a hand-drawn circuit sketch or choose a sample, then click{" "}
             <strong style={{ color: "#22c55e" }}>▶ Run</strong> to execute real{" "}
-            <code>ngspice 45.2</code>.
+            <code>{ngspiceVersion}</code>.
           </div>
         ) : !simulation.converged ? (
           <div
@@ -148,6 +150,7 @@ export const WaveformPane: React.FC<WaveformPaneProps> = ({
             <DcOpTable
               dcOp={simulation.dc_op}
               ir={ir}
+              ngspiceVersion={ngspiceVersion}
               probedNets={probedNets}
               probedComponents={probedComponents}
               showDcLabels={showDcLabels}

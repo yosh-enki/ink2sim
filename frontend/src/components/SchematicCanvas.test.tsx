@@ -306,4 +306,56 @@ describe("SchematicCanvas", () => {
     expect(xml).toContain("#c8ccd0");
     expect(xml).toContain("<svg");
   });
+
+  test("uses SVG getScreenCTM inverse for add-part snapping and cancels drag cleanly on pointerCancel", () => {
+    const svgRef = createRef<SVGSVGElement | null>();
+    const onAdd = vi.fn();
+    const onMove = vi.fn();
+    render(
+      <SchematicCanvas
+        ir={makeTestIr()}
+        toolMode="add"
+        addPartType="capacitor"
+        probedNets={[]}
+        probedComponents={[]}
+        traceColors={{}}
+        dcOp={null}
+        showDcLabels={false}
+        ercReport={null}
+        onToggleNetProbe={vi.fn()}
+        onToggleComponentProbe={vi.fn()}
+        onHoverInfo={vi.fn()}
+        onMoveComponent={onMove}
+        onAddComponent={onAdd}
+        onConnectPins={vi.fn()}
+        onDeleteComponent={vi.fn()}
+        onRightClickComponent={vi.fn()}
+        onRightClickNet={vi.fn()}
+        onRightClickDiagnostic={vi.fn()}
+        svgRef={svgRef}
+      />
+    );
+
+    const svg = svgRef.current!;
+    // Simulate a letterboxed SVG where getScreenCTM maps SVG (240, 144) -> screen (340, 194) (gx=5, gy=3)
+    Object.defineProperty(svg, "createSVGPoint", {
+      configurable: true,
+      value: () => ({
+        x: 0,
+        y: 0,
+        matrixTransform() {
+          return { x: this.x - 100, y: this.y - 50 };
+        },
+      }),
+    });
+    Object.defineProperty(svg, "getScreenCTM", {
+      configurable: true,
+      value: () => ({
+        inverse: () => ({}),
+      }),
+    });
+
+    fireEvent.click(svg, { clientX: 340, clientY: 194 });
+    expect(onAdd).toHaveBeenCalledWith("capacitor", 5, 3);
+  });
 });

@@ -155,19 +155,39 @@ export const SketchOverlay: React.FC<SketchOverlayProps> = ({
           <image href={baseHref} x={0} y={0} width={width} height={height} />
 
           {showWireMask && wireMaskArt && (
-            <image
-              href={`data:image/png;base64,${wireMaskArt.image_b64}`}
-              x={0}
-              y={0}
-              width={width}
-              height={height}
-              opacity={0.42}
-              style={{ mixBlendMode: "screen", filter: "sepia(1) hue-rotate(155deg) saturate(6)" }}
-            />
+            <>
+              <defs>
+                <mask
+                  id="ink2sim-wire-mask"
+                  style={{ maskType: "luminance" } as React.CSSProperties}
+                >
+                  <image
+                    href={`data:image/png;base64,${wireMaskArt.image_b64}`}
+                    x={0}
+                    y={0}
+                    width={width}
+                    height={height}
+                  />
+                </mask>
+              </defs>
+              <rect
+                data-testid="wire-mask-overlay-rect"
+                x={0}
+                y={0}
+                width={width}
+                height={height}
+                fill="#00d4ff"
+                fillOpacity={0.55}
+                mask="url(#ink2sim-wire-mask)"
+              />
+            </>
           )}
 
           {showBoxes &&
             detections.map((det, idx) => {
+              if (det.type === "text" && showOcr) {
+                return null;
+              }
               const [x1, y1, x2, y2] = det.bbox;
               const isUnsupported = det.type === "unsupported_symbol";
               const color = isUnsupported
@@ -177,6 +197,9 @@ export const SketchOverlay: React.FC<SketchOverlayProps> = ({
                   : det.type === "crossover"
                     ? "#9333ea"
                     : "#1d4ed8";
+              const labelText = `${det.type} ${(det.confidence * 100).toFixed(0)}%`;
+              const pillW = Math.max(58, labelText.length * 6.4 + 8);
+              const pillY = y1 >= 22 ? y1 - 17 : y2 + 3;
               return (
                 <g key={`det-${idx}`}>
                   <rect
@@ -186,26 +209,27 @@ export const SketchOverlay: React.FC<SketchOverlayProps> = ({
                     height={Math.max(1, y2 - y1)}
                     fill={isUnsupported ? "rgba(220,38,38,0.14)" : "none"}
                     stroke={color}
-                    strokeWidth={2.5}
+                    strokeWidth={2.2}
                     strokeDasharray={isUnsupported ? "6 3" : undefined}
                   />
                   <rect
                     x={x1}
-                    y={Math.max(0, y1 - 18)}
-                    width={Math.max(76, (det.type.length + 5) * 7)}
-                    height={17}
+                    y={pillY}
+                    width={pillW}
+                    height={15}
+                    rx={2}
                     fill={color}
-                    fillOpacity={0.88}
+                    fillOpacity={0.86}
                   />
                   <text
                     x={x1 + 4}
-                    y={Math.max(12, y1 - 5)}
+                    y={pillY + 11}
                     fill="#ffffff"
-                    fontSize={12}
+                    fontSize={10}
                     fontWeight={700}
                     fontFamily="monospace"
                   >
-                    {det.type} {(det.confidence * 100).toFixed(0)}%
+                    {labelText}
                   </text>
                 </g>
               );
@@ -213,33 +237,33 @@ export const SketchOverlay: React.FC<SketchOverlayProps> = ({
 
           {showPorts &&
             detections.flatMap((det, dIdx) =>
-              det.ports
-                .filter(([, , v]) => v > 0)
-                .map(([px, py], pIdx) => (
-                  <g key={`port-${dIdx}-${pIdx}`}>
+              det.ports.map(([px, py, vis], slotIdx) =>
+                vis > 0 ? (
+                  <g key={`port-${dIdx}-${slotIdx}`}>
                     <circle
                       cx={px}
                       cy={py}
-                      r={6}
-                      fill={PORT_COLORS[pIdx % PORT_COLORS.length]}
+                      r={5.5}
+                      fill={PORT_COLORS[slotIdx % PORT_COLORS.length]}
                       stroke="#ffffff"
-                      strokeWidth={2}
+                      strokeWidth={1.8}
                     />
                     <text
-                      x={px + 8}
-                      y={py - 4}
+                      x={px + 7}
+                      y={py + 4}
                       fill="#0f172a"
                       stroke="#ffffff"
                       strokeWidth={2.5}
                       paintOrder="stroke"
-                      fontSize={11}
+                      fontSize={10}
                       fontWeight={800}
                       fontFamily="monospace"
                     >
-                      p{pIdx}
+                      p{slotIdx}
                     </text>
                   </g>
-                ))
+                ) : null
+              )
             )}
 
           {showOcr &&

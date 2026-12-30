@@ -93,18 +93,18 @@ Target gates: **median latency `≤ 2.5 s/img`**, **peak VRAM `< 2.5 GiB`**.
 | `synthetic_degraded_val` | 100 | L1 `mAP@0.5 = 0.997`, Wire `IoU = 0.977`, L3 Iso `0.910`, L5 `@1%/@5% = 0.830/0.840` | L5 `@5%`: `+0.530` (`0.310 → 0.840`) |
 | `synthetic_degraded_test` | 100 | L1 `mAP@0.5 = 0.994`, Port `L2 = 0.451 px`, L3 Iso `0.790`, L5 `@1% = 0.700` | L5 `@1%`: `+0.480` (`0.220 → 0.700`) |
 | `digitize_hcd_test` (real hand-drawn) | 192 | L1 `mAP@0.5 = 0.975`, `CER = 0.136`, **`nonzero_nets = 100.0%`**, `89.8%` pins connected, refusal prec `0.987` | Fixed real-sketch wire connectivity (`Nets: 0 → 7.46/img`) |
-| `cghd_test` (real camera photos) | 192 | L1 `mAP@0.5 = 0.595`, **`nonzero_nets = 90.6%`**, `59.7%` pins connected, refusal prec **`1.000`** | Fixed real-camera wire connectivity (`Nets: 0 → 9.21/img`) |
+| `cghd_test` (real camera photos) | 192 | L1 `mAP@0.5 = 0.595`, `CER = 0.503`, **`nonzero_nets = 90.6%`**, `59.7%` pins connected, refusal prec **`1.000`** | Fixed real-camera wire connectivity (`Nets: 0 → 9.21/img`) |
 | `port_crops` (`Digitize-HCD` / `Synth`) | 2,000 / 700 | `CropPortHead` Port OKS = **`0.991` / `0.993`**, Mean L2 = `2.40 px` / `1.72 px` on `320×320` | New decoupled port-heatmap refiner |
 
 ### 4. Classical PR (`HOG + Linear SVM`) vs. DL (`YOLO26s-Pose`) Symbol Baseline
 
-Evaluated on strictly template-disjoint splits ([`reports/m2b/hog_svm_baseline.md`](reports/m2b/hog_svm_baseline.md)):
+Evaluated on strictly template-disjoint camera-degraded synthetic splits ([`reports/m2b/hog_svm_baseline.md`](reports/m2b/hog_svm_baseline.md)):
 
-| Method | Task Scope | Test Split (`n` crops) | Accuracy | Macro-F1 | Full-Page Detection & Ports? |
-| :--- | :--- | :---: | :---: | :---: | :---: |
-| **Classical PR: `HOG + Linear SVM`** | Isolated oracle-crop RLC (8-class) | 700 crops | `1.0000` | `1.0000` | No (requires GT boxes; no port regression) |
-| **Classical PR: `HOG + Linear SVM`** | Isolated oracle-crop all non-text symbols | 1,250 crops | `1.0000` | `1.0000` | No (requires GT boxes; no port regression) |
-| **DL: `YOLO26s-Pose` + `CropPortHead`** | Full-page camera-degraded end-to-end | 100 full schematics | `mAP@0.5 = 0.994` | `Port OKS = 0.983` | **Yes** (localization + class + ordered ports) |
+| Method | Task Scope | Test Split (`n`) | Primary Metric | Class Coverage & Capabilities |
+| :--- | :--- | :---: | :--- | :--- |
+| **Classical PR: `HOG + Linear SVM`** | Isolated oracle-crop RLC (canonical synthetic glyphs) | 700 crops | Acc `1.0000` / Macro-F1 `1.0000` | `6/8` RLC classes present in test (`idc`, `vac` absent); requires GT boxes, no port localization |
+| **Classical PR: `HOG + Linear SVM`** | Isolated oracle-crop all non-text symbols | 1,250 crops | Acc `1.0000` / Macro-F1 `1.0000` | `8/11` non-text classes present in test (`idc`, `vac`, `unsupported_symbol` absent); requires GT boxes |
+| **DL: `YOLO26s-Pose` + `CropPortHead`** | Full-page camera-degraded end-to-end | 100 schematics | `mAP@0.5 = 0.994` / `Port OKS = 0.983` | Full-page detection + classification + ordered port regression (plus real hand-drawn `digitize_hcd_test` `mAP@0.5 = 0.975`) |
 
 ---
 

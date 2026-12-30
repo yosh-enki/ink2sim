@@ -3,6 +3,7 @@ import { SimulationResult } from "../types/circuit";
 
 export interface NetlistViewerProps {
   simulation: SimulationResult | null;
+  ngspiceVersion?: string;
   onDownloadCir: () => void;
 }
 
@@ -31,6 +32,7 @@ function renderHighlightedLine(line: string, idx: number) {
 
 export const NetlistViewer: React.FC<NetlistViewerProps> = ({
   simulation,
+  ngspiceVersion = "ngspice",
   onDownloadCir,
 }) => {
   const [copied, setCopied] = useState(false);
@@ -59,7 +61,7 @@ export const NetlistViewer: React.FC<NetlistViewerProps> = ({
           marginBottom: 8,
         }}
       >
-        <strong>Compiled 3-Section SPICE Netlist (ngspice 45.2)</strong>
+        <strong>Compiled 3-Section SPICE Netlist ({ngspiceVersion})</strong>
         <div style={{ display: "flex", gap: 6 }}>
           <button type="button" className="lt-btn" disabled={!netlist} onClick={handleCopy}>
             {copied ? "Copied!" : "Copy .cir"}
@@ -92,7 +94,7 @@ export const NetlistViewer: React.FC<NetlistViewerProps> = ({
 
       <div style={{ marginTop: 14 }}>
         <strong style={{ display: "block", marginBottom: 6 }}>
-          ngspice 45.2 Execution Log ({simulation ? `${simulation.elapsed_ms.toFixed(1)} ms` : "—"})
+          {ngspiceVersion} Execution Log ({simulation ? `${simulation.elapsed_ms.toFixed(1)} ms` : "—"})
         </strong>
         <pre
           className="netlist-pre"

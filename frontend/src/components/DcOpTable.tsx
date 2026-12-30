@@ -5,6 +5,7 @@ import { formatEngineeringValue } from "../utils/siUnits";
 export interface DcOpTableProps {
   dcOp: DcOpResult;
   ir: CircuitIR;
+  ngspiceVersion?: string;
   probedNets: string[];
   probedComponents: string[];
   showDcLabels: boolean;
@@ -16,6 +17,7 @@ export interface DcOpTableProps {
 export const DcOpTable: React.FC<DcOpTableProps> = ({
   dcOp,
   ir,
+  ngspiceVersion = "ngspice",
   probedNets,
   probedComponents,
   showDcLabels,
@@ -45,7 +47,7 @@ export const DcOpTable: React.FC<DcOpTableProps> = ({
         }}
       >
         <span style={{ fontFamily: "var(--font-mono)", fontSize: 12, color: "#94a3b8" }}>
-          .op DC Operating Point (Real ngspice 45.2)
+          .op DC Operating Point (Real {ngspiceVersion})
         </span>
         <button
           type="button"

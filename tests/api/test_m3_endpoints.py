@@ -192,3 +192,91 @@ def test_cors_origins_configurable_via_env(monkeypatch: pytest.MonkeyPatch) -> N
     )
     assert resp.status_code == 200
     assert resp.headers.get("access-control-allow-origin") == "http://example.local:8080"
+
+
+def test_create_app_degrades_gracefully_when_env_models_dir_missing_manifest(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    empty_models = tmp_path / "models"
+    empty_models.mkdir()
+    monkeypatch.setenv("INK2SIM_MODELS_DIR", str(empty_models))
+
+    # Environment-provided empty dir must degrade cleanly to Weights Offline mode.
+    client = TestClient(create_app())
+    health = client.get("/api/v1/health")
+    assert health.status_code == 200
+    assert health.json()["models_loaded"] is False
+    assert health.json()["status"] == "ok"
+
+    # Explicit models_dir argument must still fail fast on missing manifest.
+    with pytest.raises(FileNotFoundError):
+        create_app(models_dir=empty_models)
+
+
+def test_floating_ac_bleed_consistent_across_simulate_layout_and_export_netlist() -> None:
+    floating_cap_ir = CircuitIR(
+        image_size=(640, 480),
+        components=[
+            ComponentNode(
+                id="V1",
+                type=ComponentType.VAC,
+                refdes="V1",
+                schematic_layout=SchematicPlacement(gx=1, gy=3, orientation_deg=90),
+                pins=[PinBinding(slot="p0", net_id="in"), PinBinding(slot="p1", net_id="0")],
+                params=ComponentParams(ac_mag_si=1.0, dc_value_si=0.0),
+            ),
+            ComponentNode(
+                id="C1",
+                type=ComponentType.CAPACITOR,
+                refdes="C1",
+                schematic_layout=SchematicPlacement(gx=4, gy=1, orientation_deg=0),
+                pins=[PinBinding(slot="p0", net_id="in"), PinBinding(slot="p1", net_id="mid")],
+                params=ComponentParams(value_si=1e-7),
+            ),
+            ComponentNode(
+                id="C2",
+                type=ComponentType.CAPACITOR,
+                refdes="C2",
+                schematic_layout=SchematicPlacement(gx=6, gy=3, orientation_deg=90),
+                pins=[PinBinding(slot="p0", net_id="mid"), PinBinding(slot="p1", net_id="0")],
+                params=ComponentParams(value_si=1e-7),
+            ),
+            ComponentNode(
+                id="GND1",
+                type=ComponentType.GND,
+                refdes="GND1",
+                schematic_layout=SchematicPlacement(gx=4, gy=5, orientation_deg=0),
+                pins=[PinBinding(slot="p0", net_id="0")],
+            ),
+        ],
+        nets=[
+            NetNode(id="0", is_ground=True),
+            NetNode(id="in"),
+            NetNode(id="mid"),
+        ],
+    )
+
+    client = TestClient(create_app())
+    payload = {
+        "circuit_ir": floating_cap_ir.model_dump(),
+        "analysis_mode": "both",
+        "bleed_floating_ac": True,
+    }
+
+    sim_resp = client.post("/api/v1/simulate", json=payload)
+    assert sim_resp.status_code == 200
+    sim_body = sim_resp.json()
+    assert sim_body["converged"] is True
+    assert sim_body["erc_report"]["passed"] is True
+    assert all(d["severity"] != "error" for d in sim_body["circuit_ir"]["diagnostics"])
+
+    layout_resp = client.post("/api/v1/layout", json=payload)
+    assert layout_resp.status_code == 200
+    assert layout_resp.json()["erc_report"]["passed"] is True
+
+    export_resp = client.post("/api/v1/export/netlist", json=payload)
+    assert export_resp.status_code == 200
+    export_body = export_resp.json()
+    assert export_body["erc_report"]["passed"] is True
+    assert ".ac" in export_body["netlist"].lower()
+    assert "1g" in export_body["netlist"].lower()

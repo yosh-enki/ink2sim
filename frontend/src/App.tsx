@@ -132,6 +132,15 @@ export default function App() {
   const [draggingFile, setDraggingFile] = useState(false);
 
   const svgRef = useRef<SVGSVGElement | null>(null);
+  const reqSeqRef = useRef(0);
+
+  const ngspiceLabel = useMemo(() => {
+    const raw = health?.ngspice_version?.trim();
+    if (!raw || raw.startsWith("unavailable") || raw === "unreachable") {
+      return "ngspice";
+    }
+    return raw.split(":")[0].trim();
+  }, [health]);
 
   const effectiveAnalysisMode: AnalysisMode = uiAnalysis === "ac" ? "both" : "op";
 
@@ -185,6 +194,7 @@ export default function App() {
       const backendMode: AnalysisMode = uiMode === "ac" ? "both" : "op";
       const bleed = bleedOverride ?? bleedFloatingAc;
       const acCfg = acOverride ?? acConfig;
+      const seq = ++reqSeqRef.current;
 
       setBusy(true);
       setErrorBanner(null);
@@ -194,6 +204,9 @@ export default function App() {
           acConfig: acCfg,
           bleedFloatingAc: bleed,
         });
+        if (seq !== reqSeqRef.current) {
+          return;
+        }
         const nextIr = sim.circuit_ir ?? targetIr;
         setIr(nextIr);
         setSimulation(sim);
@@ -209,9 +222,14 @@ export default function App() {
           });
         }
       } catch (err) {
+        if (seq !== reqSeqRef.current) {
+          return;
+        }
         setErrorBanner(err instanceof Error ? err.message : String(err));
       } finally {
-        setBusy(false);
+        if (seq === reqSeqRef.current) {
+          setBusy(false);
+        }
       }
     },
     [uiAnalysis, bleedFloatingAc, acConfig]
@@ -226,6 +244,7 @@ export default function App() {
       const pMode = opts.mode ?? pipelineMode;
       const uMode = opts.uiMode ?? uiAnalysis;
       const backendMode: AnalysisMode = uMode === "ac" ? "both" : "op";
+      const seq = ++reqSeqRef.current;
 
       setBusy(true);
       setErrorBanner(null);
@@ -237,6 +256,9 @@ export default function App() {
           acConfig,
           bleedFloatingAc,
         });
+        if (seq !== reqSeqRef.current) {
+          return;
+        }
         const nextIr = res.simulation.circuit_ir ?? res.parse.circuit_ir;
         setPast([]);
         setFuture([]);
@@ -250,9 +272,14 @@ export default function App() {
           `Parsed '${filename}' (${nextIr.components.length} parts, ${nextIr.nets.length} nets). Left-click wire to plot V(net), right-click to edit.`
         );
       } catch (err) {
+        if (seq !== reqSeqRef.current) {
+          return;
+        }
         setErrorBanner(err instanceof Error ? err.message : String(err));
       } finally {
-        setBusy(false);
+        if (seq === reqSeqRef.current) {
+          setBusy(false);
+        }
       }
     },
     [pipelineMode, uiAnalysis, acConfig, bleedFloatingAc]
@@ -262,6 +289,8 @@ export default function App() {
     if (file.name.toLowerCase().endsWith(".json")) {
       try {
         const parsed = JSON.parse(await file.text()) as CircuitIR;
+        setActiveImage(null);
+        setTraces([]);
         setPast([]);
         setFuture([]);
         setXrayArtifacts([]);
@@ -610,6 +639,7 @@ export default function App() {
             {leftTab === "cir" && (
               <NetlistViewer
                 simulation={simulation}
+                ngspiceVersion={ngspiceLabel}
                 onDownloadCir={() => void handleExportCir()}
               />
             )}
@@ -621,6 +651,7 @@ export default function App() {
           analysisMode={uiAnalysis}
           simulation={simulation}
           ir={ir}
+          ngspiceVersion={ngspiceLabel}
           traces={traces}
           showDcLabels={showDcLabels}
           onToggleDcLabels={() => setShowDcLabels((v) => !v)}
