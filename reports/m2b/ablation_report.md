@@ -2,7 +2,7 @@
 
 - **Perception Mode:** live ONNX bundle
 - **Models Dir:** `models`
-- **Manifest Version:** `m2-l4-v1`
+- **Manifest Version:** `m2-l4-v2`
 - **Port-Head Contingency Threshold:** `0.750`
 
 ## Port-Head Contingency Status
@@ -19,61 +19,61 @@
 
 | Run | Wire | Crossing | Assoc | L1 mAP@0.5 | L1 Port OKS | L1 Wire IoU | L1 CER | L2 ERC Pass | L2 Refusal Prec | L3 Iso | L3 F1 | L3 NED | L4 Overall | L4 OP | L4 AC | L5 @1% | L5 @5% |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `dl_hybrid_full` | unet | 180deg | hungarian3 | 0.892 | 0.989 | 0.977 | 0.009 | 0.320 | — | 0.310 | 0.640 | 0.360 | 0.320 | 0.320 | 0.320 | 0.310 | 0.310 |
-| `ip_wire_baseline` | ip | 180deg | hungarian3 | 0.892 | 0.989 | 0.615 | 0.009 | 0.330 | — | 0.310 | 0.636 | 0.364 | 0.330 | 0.330 | 0.330 | 0.310 | 0.310 |
-| `crossing_off` | unet | off | hungarian3 | 0.892 | 0.989 | 0.977 | 0.009 | 0.320 | — | 0.310 | 0.640 | 0.360 | 0.320 | 0.320 | 0.320 | 0.310 | 0.310 |
-| `crossing_twopass` | unet | twopass | hungarian3 | 0.892 | 0.989 | 0.977 | 0.009 | 0.320 | — | 0.310 | 0.640 | 0.360 | 0.320 | 0.320 | 0.320 | 0.310 | 0.310 |
-| `assoc_nearest` | unet | 180deg | nearest | 0.892 | 0.989 | 0.977 | 0.009 | 0.750 | — | 0.310 | 0.640 | 0.360 | 0.750 | 0.750 | 0.750 | 0.310 | 0.310 |
+| `dl_hybrid_full` | unet | 180deg | hungarian3 | 0.997 | 0.982 | 0.977 | 0.006 | 0.890 | — | 0.910 | 0.972 | 0.028 | 0.890 | 0.890 | 0.890 | 0.830 | 0.840 |
+| `ip_wire_baseline` | ip | 180deg | hungarian3 | 0.997 | 0.982 | 0.615 | 0.006 | 0.900 | — | 0.910 | 0.971 | 0.029 | 0.900 | 0.900 | 0.900 | 0.830 | 0.840 |
+| `crossing_off` | unet | off | hungarian3 | 0.997 | 0.982 | 0.977 | 0.006 | 0.890 | — | 0.910 | 0.972 | 0.028 | 0.890 | 0.890 | 0.890 | 0.830 | 0.840 |
+| `crossing_twopass` | unet | twopass | hungarian3 | 0.997 | 0.982 | 0.977 | 0.006 | 0.890 | — | 0.910 | 0.972 | 0.028 | 0.890 | 0.890 | 0.890 | 0.830 | 0.840 |
+| `assoc_nearest` | unet | 180deg | nearest | 0.997 | 0.982 | 0.977 | 0.006 | 0.890 | — | 0.910 | 0.972 | 0.028 | 0.890 | 0.890 | 0.890 | 0.830 | 0.840 |
 
 ### Level 1 — Visual Perception
 
 | Run | n | mAP@0.5 | mAP@0.5:0.95 | Port OKS | Port L2 (px) | Wire IoU | CER | WER |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `dl_hybrid_full` | 100 | 0.892 | 0.792 | 0.989 | 0.258 | 0.977 | 0.009 | 0.022 |
-| `ip_wire_baseline` | 100 | 0.892 | 0.792 | 0.989 | 0.258 | 0.615 | 0.009 | 0.022 |
-| `crossing_off` | 100 | 0.892 | 0.792 | 0.989 | 0.258 | 0.977 | 0.009 | 0.022 |
-| `crossing_twopass` | 100 | 0.892 | 0.792 | 0.989 | 0.258 | 0.977 | 0.009 | 0.022 |
-| `assoc_nearest` | 100 | 0.892 | 0.792 | 0.989 | 0.258 | 0.977 | 0.009 | 0.022 |
+| `dl_hybrid_full` | 100 | 0.997 | 0.936 | 0.982 | 0.460 | 0.977 | 0.006 | 0.014 |
+| `ip_wire_baseline` | 100 | 0.997 | 0.936 | 0.982 | 0.460 | 0.615 | 0.006 | 0.014 |
+| `crossing_off` | 100 | 0.997 | 0.936 | 0.982 | 0.460 | 0.977 | 0.006 | 0.014 |
+| `crossing_twopass` | 100 | 0.997 | 0.936 | 0.982 | 0.460 | 0.977 | 0.006 | 0.014 |
+| `assoc_nearest` | 100 | 0.997 | 0.936 | 0.982 | 0.460 | 0.977 | 0.006 | 0.014 |
 
 ### Level 2 — Schema & Static ERC Validity
 
 | Run | n | ERC Pass | Zero Dangling | DC Path Valid | Ground Valid | Unsupported Refusal Prec |
 | --- | --- | --- | --- | --- | --- | --- |
-| `dl_hybrid_full` | 100 | 0.320 | 0.950 | 1.000 | 1.000 | — |
-| `ip_wire_baseline` | 100 | 0.330 | 0.980 | 1.000 | 1.000 | — |
-| `crossing_off` | 100 | 0.320 | 0.950 | 1.000 | 1.000 | — |
-| `crossing_twopass` | 100 | 0.320 | 0.950 | 1.000 | 1.000 | — |
-| `assoc_nearest` | 100 | 0.750 | 0.950 | 1.000 | 1.000 | — |
+| `dl_hybrid_full` | 100 | 0.890 | 0.990 | 1.000 | 1.000 | — |
+| `ip_wire_baseline` | 100 | 0.900 | 1.000 | 1.000 | 1.000 | — |
+| `crossing_off` | 100 | 0.890 | 0.990 | 1.000 | 1.000 | — |
+| `crossing_twopass` | 100 | 0.890 | 0.990 | 1.000 | 1.000 | — |
+| `assoc_nearest` | 100 | 0.890 | 0.990 | 1.000 | 1.000 | — |
 
 ### Level 3 — Topological Graph Equivalence
 
 | Run | n | Bipartite Iso | Terminal-Pair F1 | Edit Count | NED |
 | --- | --- | --- | --- | --- | --- |
-| `dl_hybrid_full` | 100 | 0.310 | 0.640 | 4.420 | 0.360 |
-| `ip_wire_baseline` | 100 | 0.310 | 0.636 | 4.520 | 0.364 |
-| `crossing_off` | 100 | 0.310 | 0.640 | 4.420 | 0.360 |
-| `crossing_twopass` | 100 | 0.310 | 0.640 | 4.420 | 0.360 |
-| `assoc_nearest` | 100 | 0.310 | 0.640 | 4.420 | 0.360 |
+| `dl_hybrid_full` | 100 | 0.910 | 0.972 | 0.550 | 0.028 |
+| `ip_wire_baseline` | 100 | 0.910 | 0.971 | 0.570 | 0.029 |
+| `crossing_off` | 100 | 0.910 | 0.972 | 0.550 | 0.028 |
+| `crossing_twopass` | 100 | 0.910 | 0.972 | 0.550 | 0.028 |
+| `assoc_nearest` | 100 | 0.910 | 0.972 | 0.550 | 0.028 |
 
 ### Level 4 — Simulator Executability
 
 | Run | n | Overall | DC OP | AC Sweep |
 | --- | --- | --- | --- | --- |
-| `dl_hybrid_full` | 100 | 0.320 | 0.320 | 0.320 |
-| `ip_wire_baseline` | 100 | 0.330 | 0.330 | 0.330 |
-| `crossing_off` | 100 | 0.320 | 0.320 | 0.320 |
-| `crossing_twopass` | 100 | 0.320 | 0.320 | 0.320 |
-| `assoc_nearest` | 100 | 0.750 | 0.750 | 0.750 |
+| `dl_hybrid_full` | 100 | 0.890 | 0.890 | 0.890 |
+| `ip_wire_baseline` | 100 | 0.900 | 0.900 | 0.900 |
+| `crossing_off` | 100 | 0.890 | 0.890 | 0.890 |
+| `crossing_twopass` | 100 | 0.890 | 0.890 | 0.890 |
+| `assoc_nearest` | 100 | 0.890 | 0.890 | 0.890 |
 
 ### Level 5 — Functional Electrical Equivalence
 
 | Run | n | Tol 1% | Tol 5% |
 | --- | --- | --- | --- |
-| `dl_hybrid_full` | 100 | 0.310 | 0.310 |
-| `ip_wire_baseline` | 100 | 0.310 | 0.310 |
-| `crossing_off` | 100 | 0.310 | 0.310 |
-| `crossing_twopass` | 100 | 0.310 | 0.310 |
-| `assoc_nearest` | 100 | 0.310 | 0.310 |
+| `dl_hybrid_full` | 100 | 0.830 | 0.840 |
+| `ip_wire_baseline` | 100 | 0.830 | 0.840 |
+| `crossing_off` | 100 | 0.830 | 0.840 |
+| `crossing_twopass` | 100 | 0.830 | 0.840 |
+| `assoc_nearest` | 100 | 0.830 | 0.840 |
 
 ## Dataset: `synthetic_degraded_test`
 
@@ -85,61 +85,61 @@
 
 | Run | Wire | Crossing | Assoc | L1 mAP@0.5 | L1 Port OKS | L1 Wire IoU | L1 CER | L2 ERC Pass | L2 Refusal Prec | L3 Iso | L3 F1 | L3 NED | L4 Overall | L4 OP | L4 AC | L5 @1% | L5 @5% |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `dl_hybrid_full` | unet | 180deg | hungarian3 | 0.636 | 0.912 | 0.975 | 0.028 | 0.270 | — | 0.220 | 0.627 | 0.373 | 0.270 | 0.270 | 0.000 | 0.220 | 0.220 |
-| `ip_wire_baseline` | ip | 180deg | hungarian3 | 0.636 | 0.912 | 0.615 | 0.028 | 0.290 | — | 0.210 | 0.611 | 0.389 | 0.290 | 0.290 | 0.000 | 0.210 | 0.210 |
-| `crossing_off` | unet | off | hungarian3 | 0.636 | 0.912 | 0.975 | 0.028 | 0.400 | — | 0.000 | 0.573 | 0.427 | 0.400 | 0.400 | 0.000 | 0.000 | 0.000 |
-| `crossing_twopass` | unet | twopass | hungarian3 | 0.636 | 0.912 | 0.975 | 0.028 | 0.270 | — | 0.220 | 0.627 | 0.373 | 0.270 | 0.270 | 0.000 | 0.220 | 0.220 |
-| `assoc_nearest` | unet | 180deg | nearest | 0.636 | 0.912 | 0.975 | 0.028 | 0.270 | — | 0.220 | 0.629 | 0.371 | 0.270 | 0.270 | 0.000 | 0.220 | 0.220 |
+| `dl_hybrid_full` | unet | 180deg | hungarian3 | 0.994 | 0.983 | 0.975 | 0.007 | 0.760 | — | 0.790 | 0.962 | 0.038 | 0.760 | 0.760 | 0.560 | 0.700 | 0.700 |
+| `ip_wire_baseline` | ip | 180deg | hungarian3 | 0.994 | 0.983 | 0.615 | 0.007 | 0.760 | — | 0.790 | 0.962 | 0.038 | 0.760 | 0.760 | 0.560 | 0.700 | 0.700 |
+| `crossing_off` | unet | off | hungarian3 | 0.994 | 0.983 | 0.975 | 0.007 | 0.680 | — | 0.060 | 0.842 | 0.158 | 0.680 | 0.680 | 0.460 | 0.060 | 0.060 |
+| `crossing_twopass` | unet | twopass | hungarian3 | 0.994 | 0.983 | 0.975 | 0.007 | 0.760 | — | 0.780 | 0.960 | 0.040 | 0.760 | 0.760 | 0.560 | 0.690 | 0.690 |
+| `assoc_nearest` | unet | 180deg | nearest | 0.994 | 0.983 | 0.975 | 0.007 | 0.760 | — | 0.790 | 0.962 | 0.038 | 0.760 | 0.760 | 0.560 | 0.700 | 0.700 |
 
 ### Level 1 — Visual Perception
 
 | Run | n | mAP@0.5 | mAP@0.5:0.95 | Port OKS | Port L2 (px) | Wire IoU | CER | WER |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `dl_hybrid_full` | 100 | 0.636 | 0.538 | 0.912 | 0.977 | 0.975 | 0.028 | 0.086 |
-| `ip_wire_baseline` | 100 | 0.636 | 0.538 | 0.912 | 0.977 | 0.615 | 0.028 | 0.086 |
-| `crossing_off` | 100 | 0.636 | 0.538 | 0.912 | 0.977 | 0.975 | 0.028 | 0.086 |
-| `crossing_twopass` | 100 | 0.636 | 0.538 | 0.912 | 0.977 | 0.975 | 0.028 | 0.086 |
-| `assoc_nearest` | 100 | 0.636 | 0.538 | 0.912 | 0.977 | 0.975 | 0.028 | 0.086 |
+| `dl_hybrid_full` | 100 | 0.994 | 0.947 | 0.983 | 0.451 | 0.975 | 0.007 | 0.016 |
+| `ip_wire_baseline` | 100 | 0.994 | 0.947 | 0.983 | 0.451 | 0.615 | 0.007 | 0.016 |
+| `crossing_off` | 100 | 0.994 | 0.947 | 0.983 | 0.451 | 0.975 | 0.007 | 0.016 |
+| `crossing_twopass` | 100 | 0.994 | 0.947 | 0.983 | 0.451 | 0.975 | 0.007 | 0.016 |
+| `assoc_nearest` | 100 | 0.994 | 0.947 | 0.983 | 0.451 | 0.975 | 0.007 | 0.016 |
 
 ### Level 2 — Schema & Static ERC Validity
 
 | Run | n | ERC Pass | Zero Dangling | DC Path Valid | Ground Valid | Unsupported Refusal Prec |
 | --- | --- | --- | --- | --- | --- | --- |
-| `dl_hybrid_full` | 100 | 0.270 | 0.510 | 0.740 | 1.000 | — |
-| `ip_wire_baseline` | 100 | 0.290 | 0.560 | 0.780 | 1.000 | — |
-| `crossing_off` | 100 | 0.400 | 0.680 | 0.820 | 1.000 | — |
-| `crossing_twopass` | 100 | 0.270 | 0.510 | 0.740 | 1.000 | — |
-| `assoc_nearest` | 100 | 0.270 | 0.510 | 0.740 | 1.000 | — |
+| `dl_hybrid_full` | 100 | 0.760 | 0.990 | 0.990 | 1.000 | — |
+| `ip_wire_baseline` | 100 | 0.760 | 0.990 | 0.990 | 1.000 | — |
+| `crossing_off` | 100 | 0.680 | 0.830 | 0.900 | 1.000 | — |
+| `crossing_twopass` | 100 | 0.760 | 0.990 | 0.990 | 1.000 | — |
+| `assoc_nearest` | 100 | 0.760 | 0.990 | 0.990 | 1.000 | — |
 
 ### Level 3 — Topological Graph Equivalence
 
 | Run | n | Bipartite Iso | Terminal-Pair F1 | Edit Count | NED |
 | --- | --- | --- | --- | --- | --- |
-| `dl_hybrid_full` | 100 | 0.220 | 0.627 | 16.410 | 0.373 |
-| `ip_wire_baseline` | 100 | 0.210 | 0.611 | 18.130 | 0.389 |
-| `crossing_off` | 100 | 0.000 | 0.573 | 22.260 | 0.427 |
-| `crossing_twopass` | 100 | 0.220 | 0.627 | 16.410 | 0.373 |
-| `assoc_nearest` | 100 | 0.220 | 0.629 | 16.330 | 0.371 |
+| `dl_hybrid_full` | 100 | 0.790 | 0.962 | 2.140 | 0.038 |
+| `ip_wire_baseline` | 100 | 0.790 | 0.962 | 2.140 | 0.038 |
+| `crossing_off` | 100 | 0.060 | 0.842 | 8.560 | 0.158 |
+| `crossing_twopass` | 100 | 0.780 | 0.960 | 2.240 | 0.040 |
+| `assoc_nearest` | 100 | 0.790 | 0.962 | 2.140 | 0.038 |
 
 ### Level 4 — Simulator Executability
 
 | Run | n | Overall | DC OP | AC Sweep |
 | --- | --- | --- | --- | --- |
-| `dl_hybrid_full` | 100 | 0.270 | 0.270 | 0.000 |
-| `ip_wire_baseline` | 100 | 0.290 | 0.290 | 0.000 |
-| `crossing_off` | 100 | 0.400 | 0.400 | 0.000 |
-| `crossing_twopass` | 100 | 0.270 | 0.270 | 0.000 |
-| `assoc_nearest` | 100 | 0.270 | 0.270 | 0.000 |
+| `dl_hybrid_full` | 100 | 0.760 | 0.760 | 0.560 |
+| `ip_wire_baseline` | 100 | 0.760 | 0.760 | 0.560 |
+| `crossing_off` | 100 | 0.680 | 0.680 | 0.460 |
+| `crossing_twopass` | 100 | 0.760 | 0.760 | 0.560 |
+| `assoc_nearest` | 100 | 0.760 | 0.760 | 0.560 |
 
 ### Level 5 — Functional Electrical Equivalence
 
 | Run | n | Tol 1% | Tol 5% |
 | --- | --- | --- | --- |
-| `dl_hybrid_full` | 100 | 0.220 | 0.220 |
-| `ip_wire_baseline` | 100 | 0.210 | 0.210 |
-| `crossing_off` | 100 | 0.000 | 0.000 |
-| `crossing_twopass` | 100 | 0.220 | 0.220 |
-| `assoc_nearest` | 100 | 0.220 | 0.220 |
+| `dl_hybrid_full` | 100 | 0.700 | 0.700 |
+| `ip_wire_baseline` | 100 | 0.700 | 0.700 |
+| `crossing_off` | 100 | 0.060 | 0.060 |
+| `crossing_twopass` | 100 | 0.690 | 0.690 |
+| `assoc_nearest` | 100 | 0.700 | 0.700 |
 
 ## Dataset Caveats & Scope Notes
 

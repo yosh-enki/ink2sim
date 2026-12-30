@@ -2,7 +2,7 @@
   "schema_version": "1.0",
   "use_oracle_perception": false,
   "models_dir": "models",
-  "manifest_version": "m2-l4-v1",
+  "manifest_version": "m2-l4-v2",
   "port_oks_contingency_threshold": 0.75,
   "matrix": [
     {
@@ -52,39 +52,39 @@
           "caveats": [],
           "level1_perception": {
             "n_evaluated": 100,
-            "map50": 0.8920880357723322,
-            "map50_95": 0.7920824596354301,
-            "mean_port_oks": 0.9886550497011067,
-            "mean_port_l2_px": 0.25772260479562586,
+            "map50": 0.9966201200685866,
+            "map50_95": 0.9363565393790785,
+            "mean_port_oks": 0.9824109736542924,
+            "mean_port_l2_px": 0.4598375170779697,
             "mean_wire_iou": 0.9772383706293368,
-            "cer": 0.009214567792891619,
-            "wer": 0.0225
+            "cer": 0.00614304519526108,
+            "wer": 0.01375
           },
           "level2_erc": {
             "n_evaluated": 100,
-            "pass_rate": 0.32,
-            "zero_dangling_rate": 0.95,
+            "pass_rate": 0.89,
+            "zero_dangling_rate": 0.99,
             "dc_path_valid_rate": 1.0,
             "ground_valid_rate": 1.0,
             "unsupported_refusal_precision": null
           },
           "level3_topology": {
             "n_evaluated": 100,
-            "bipartite_isomorphism_rate": 0.31,
-            "mean_terminal_pair_f1": 0.6403796722990271,
-            "mean_edit_count": 4.42,
-            "mean_ned": 0.35962032770097285
+            "bipartite_isomorphism_rate": 0.91,
+            "mean_terminal_pair_f1": 0.9718154761904763,
+            "mean_edit_count": 0.55,
+            "mean_ned": 0.02818452380952381
           },
           "level4_executability": {
             "n_evaluated": 100,
-            "overall_rate": 0.32,
-            "op_rate": 0.32,
-            "ac_rate": 0.32
+            "overall_rate": 0.89,
+            "op_rate": 0.89,
+            "ac_rate": 0.89
           },
           "level5_functional": {
             "n_evaluated": 100,
-            "tol_1pct_rate": 0.31,
-            "tol_5pct_rate": 0.31
+            "tol_1pct_rate": 0.83,
+            "tol_5pct_rate": 0.84
           }
         },
         "ip_wire_baseline": {
@@ -97,39 +97,39 @@
           "caveats": [],
           "level1_perception": {
             "n_evaluated": 100,
-            "map50": 0.8920880357723322,
-            "map50_95": 0.7920824596354301,
-            "mean_port_oks": 0.9886550497011067,
-            "mean_port_l2_px": 0.25772260479562586,
+            "map50": 0.9966201200685866,
+            "map50_95": 0.9363565393790785,
+            "mean_port_oks": 0.9824109736542924,
+            "mean_port_l2_px": 0.4598375170779697,
             "mean_wire_iou": 0.6151482963338196,
-            "cer": 0.009214567792891619,
-            "wer": 0.0225
+            "cer": 0.00614304519526108,
+            "wer": 0.01375
           },
           "level2_erc": {
             "n_evaluated": 100,
-            "pass_rate": 0.33,
-            "zero_dangling_rate": 0.98,
+            "pass_rate": 0.9,
+            "zero_dangling_rate": 1.0,
             "dc_path_valid_rate": 1.0,
             "ground_valid_rate": 1.0,
             "unsupported_refusal_precision": null
           },
           "level3_topology": {
             "n_evaluated": 100,
-            "bipartite_isomorphism_rate": 0.31,
-            "mean_terminal_pair_f1": 0.6362526881720431,
-            "mean_edit_count": 4.52,
-            "mean_ned": 0.363747311827957
+            "bipartite_isomorphism_rate": 0.91,
+            "mean_terminal_pair_f1": 0.970545634920635,
+            "mean_edit_count": 0.57,
+            "mean_ned": 0.02945436507936508
           },
           "level4_executability": {
             "n_evaluated": 100,
-            "overall_rate": 0.33,
-            "op_rate": 0.33,
-            "ac_rate": 0.33
+            "overall_rate": 0.9,
+            "op_rate": 0.9,
+            "ac_rate": 0.9
           },
           "level5_functional": {
             "n_evaluated": 100,
-            "tol_1pct_rate": 0.31,
-            "tol_5pct_rate": 0.31
+            "tol_1pct_rate": 0.83,
+            "tol_5pct_rate": 0.84
           }
         },
         "crossing_off": {
@@ -142,39 +142,39 @@
           "caveats": [],
           "level1_perception": {
             "n_evaluated": 100,
-            "map50": 0.8920880357723322,
-            "map50_95": 0.7920824596354301,
-            "mean_port_oks": 0.9886550497011067,
-            "mean_port_l2_px": 0.25772260479562586,
+            "map50": 0.9966201200685866,
+            "map50_95": 0.9363565393790785,
+            "mean_port_oks": 0.9824109736542924,
+            "mean_port_l2_px": 0.4598375170779697,
             "mean_wire_iou": 0.9772383706293368,
-            "cer": 0.009214567792891619,
-            "wer": 0.0225
+            "cer": 0.00614304519526108,
+            "wer": 0.01375
           },
           "level2_erc": {
             "n_evaluated": 100,
-            "pass_rate": 0.32,
-            "zero_dangling_rate": 0.95,
+            "pass_rate": 0.89,
+            "zero_dangling_rate": 0.99,
             "dc_path_valid_rate": 1.0,
             "ground_valid_rate": 1.0,
             "unsupported_refusal_precision": null
           },
           "level3_topology": {
             "n_evaluated": 100,
-            "bipartite_isomorphism_rate": 0.31,
-            "mean_terminal_pair_f1": 0.6403796722990271,
-            "mean_edit_count": 4.42,
-            "mean_ned": 0.35962032770097285
+            "bipartite_isomorphism_rate": 0.91,
+            "mean_terminal_pair_f1": 0.9718154761904763,
+            "mean_edit_count": 0.55,
+            "mean_ned": 0.02818452380952381
           },
           "level4_executability": {
             "n_evaluated": 100,
-            "overall_rate": 0.32,
-            "op_rate": 0.32,
-            "ac_rate": 0.32
+            "overall_rate": 0.89,
+            "op_rate": 0.89,
+            "ac_rate": 0.89
           },
           "level5_functional": {
             "n_evaluated": 100,
-            "tol_1pct_rate": 0.31,
-            "tol_5pct_rate": 0.31
+            "tol_1pct_rate": 0.83,
+            "tol_5pct_rate": 0.84
           }
         },
         "crossing_twopass": {
@@ -187,39 +187,39 @@
           "caveats": [],
           "level1_perception": {
             "n_evaluated": 100,
-            "map50": 0.8920880357723322,
-            "map50_95": 0.7920824596354301,
-            "mean_port_oks": 0.9886550497011067,
-            "mean_port_l2_px": 0.25772260479562586,
+            "map50": 0.9966201200685866,
+            "map50_95": 0.9363565393790785,
+            "mean_port_oks": 0.9824109736542924,
+            "mean_port_l2_px": 0.4598375170779697,
             "mean_wire_iou": 0.9772383706293368,
-            "cer": 0.009214567792891619,
-            "wer": 0.0225
+            "cer": 0.00614304519526108,
+            "wer": 0.01375
           },
           "level2_erc": {
             "n_evaluated": 100,
-            "pass_rate": 0.32,
-            "zero_dangling_rate": 0.95,
+            "pass_rate": 0.89,
+            "zero_dangling_rate": 0.99,
             "dc_path_valid_rate": 1.0,
             "ground_valid_rate": 1.0,
             "unsupported_refusal_precision": null
           },
           "level3_topology": {
             "n_evaluated": 100,
-            "bipartite_isomorphism_rate": 0.31,
-            "mean_terminal_pair_f1": 0.6403796722990271,
-            "mean_edit_count": 4.42,
-            "mean_ned": 0.35962032770097285
+            "bipartite_isomorphism_rate": 0.91,
+            "mean_terminal_pair_f1": 0.9718154761904763,
+            "mean_edit_count": 0.55,
+            "mean_ned": 0.02818452380952381
           },
           "level4_executability": {
             "n_evaluated": 100,
-            "overall_rate": 0.32,
-            "op_rate": 0.32,
-            "ac_rate": 0.32
+            "overall_rate": 0.89,
+            "op_rate": 0.89,
+            "ac_rate": 0.89
           },
           "level5_functional": {
             "n_evaluated": 100,
-            "tol_1pct_rate": 0.31,
-            "tol_5pct_rate": 0.31
+            "tol_1pct_rate": 0.83,
+            "tol_5pct_rate": 0.84
           }
         },
         "assoc_nearest": {
@@ -232,39 +232,39 @@
           "caveats": [],
           "level1_perception": {
             "n_evaluated": 100,
-            "map50": 0.8920880357723322,
-            "map50_95": 0.7920824596354301,
-            "mean_port_oks": 0.9886550497011067,
-            "mean_port_l2_px": 0.25772260479562586,
+            "map50": 0.9966201200685866,
+            "map50_95": 0.9363565393790785,
+            "mean_port_oks": 0.9824109736542924,
+            "mean_port_l2_px": 0.4598375170779697,
             "mean_wire_iou": 0.9772383706293368,
-            "cer": 0.009214567792891619,
-            "wer": 0.0225
+            "cer": 0.00614304519526108,
+            "wer": 0.01375
           },
           "level2_erc": {
             "n_evaluated": 100,
-            "pass_rate": 0.75,
-            "zero_dangling_rate": 0.95,
+            "pass_rate": 0.89,
+            "zero_dangling_rate": 0.99,
             "dc_path_valid_rate": 1.0,
             "ground_valid_rate": 1.0,
             "unsupported_refusal_precision": null
           },
           "level3_topology": {
             "n_evaluated": 100,
-            "bipartite_isomorphism_rate": 0.31,
-            "mean_terminal_pair_f1": 0.6403796722990271,
-            "mean_edit_count": 4.42,
-            "mean_ned": 0.35962032770097285
+            "bipartite_isomorphism_rate": 0.91,
+            "mean_terminal_pair_f1": 0.9718154761904763,
+            "mean_edit_count": 0.55,
+            "mean_ned": 0.02818452380952381
           },
           "level4_executability": {
             "n_evaluated": 100,
-            "overall_rate": 0.75,
-            "op_rate": 0.75,
-            "ac_rate": 0.75
+            "overall_rate": 0.89,
+            "op_rate": 0.89,
+            "ac_rate": 0.89
           },
           "level5_functional": {
             "n_evaluated": 100,
-            "tol_1pct_rate": 0.31,
-            "tol_5pct_rate": 0.31
+            "tol_1pct_rate": 0.83,
+            "tol_5pct_rate": 0.84
           }
         }
       }
@@ -284,39 +284,39 @@
           "caveats": [],
           "level1_perception": {
             "n_evaluated": 100,
-            "map50": 0.6356193808123568,
-            "map50_95": 0.537607751308077,
-            "mean_port_oks": 0.9117389621116148,
-            "mean_port_l2_px": 0.9770517088691534,
+            "map50": 0.9938131639581298,
+            "map50_95": 0.9472335936150239,
+            "mean_port_oks": 0.9834083036317498,
+            "mean_port_l2_px": 0.45116356722015294,
             "mean_wire_iou": 0.9745721170938727,
-            "cer": 0.027909426013691417,
-            "wer": 0.0864
+            "cer": 0.006845708267509215,
+            "wer": 0.016
           },
           "level2_erc": {
             "n_evaluated": 100,
-            "pass_rate": 0.27,
-            "zero_dangling_rate": 0.51,
-            "dc_path_valid_rate": 0.74,
+            "pass_rate": 0.76,
+            "zero_dangling_rate": 0.99,
+            "dc_path_valid_rate": 0.99,
             "ground_valid_rate": 1.0,
             "unsupported_refusal_precision": null
           },
           "level3_topology": {
             "n_evaluated": 100,
-            "bipartite_isomorphism_rate": 0.22,
-            "mean_terminal_pair_f1": 0.6268818493769112,
-            "mean_edit_count": 16.41,
-            "mean_ned": 0.3731181506230888
+            "bipartite_isomorphism_rate": 0.79,
+            "mean_terminal_pair_f1": 0.9615566250064002,
+            "mean_edit_count": 2.14,
+            "mean_ned": 0.03844337499359988
           },
           "level4_executability": {
             "n_evaluated": 100,
-            "overall_rate": 0.27,
-            "op_rate": 0.27,
-            "ac_rate": 0.0
+            "overall_rate": 0.76,
+            "op_rate": 0.76,
+            "ac_rate": 0.56
           },
           "level5_functional": {
             "n_evaluated": 100,
-            "tol_1pct_rate": 0.22,
-            "tol_5pct_rate": 0.22
+            "tol_1pct_rate": 0.7,
+            "tol_5pct_rate": 0.7
           }
         },
         "ip_wire_baseline": {
@@ -329,39 +329,39 @@
           "caveats": [],
           "level1_perception": {
             "n_evaluated": 100,
-            "map50": 0.6356193808123568,
-            "map50_95": 0.537607751308077,
-            "mean_port_oks": 0.9117389621116148,
-            "mean_port_l2_px": 0.9770517088691534,
+            "map50": 0.9938131639581298,
+            "map50_95": 0.9472335936150239,
+            "mean_port_oks": 0.9834083036317498,
+            "mean_port_l2_px": 0.45116356722015294,
             "mean_wire_iou": 0.6147272390091806,
-            "cer": 0.027909426013691417,
-            "wer": 0.0864
+            "cer": 0.006845708267509215,
+            "wer": 0.016
           },
           "level2_erc": {
             "n_evaluated": 100,
-            "pass_rate": 0.29,
-            "zero_dangling_rate": 0.56,
-            "dc_path_valid_rate": 0.78,
+            "pass_rate": 0.76,
+            "zero_dangling_rate": 0.99,
+            "dc_path_valid_rate": 0.99,
             "ground_valid_rate": 1.0,
             "unsupported_refusal_precision": null
           },
           "level3_topology": {
             "n_evaluated": 100,
-            "bipartite_isomorphism_rate": 0.21,
-            "mean_terminal_pair_f1": 0.610511241280379,
-            "mean_edit_count": 18.13,
-            "mean_ned": 0.38948875871962096
+            "bipartite_isomorphism_rate": 0.79,
+            "mean_terminal_pair_f1": 0.9615566250064002,
+            "mean_edit_count": 2.14,
+            "mean_ned": 0.03844337499359988
           },
           "level4_executability": {
             "n_evaluated": 100,
-            "overall_rate": 0.29,
-            "op_rate": 0.29,
-            "ac_rate": 0.0
+            "overall_rate": 0.76,
+            "op_rate": 0.76,
+            "ac_rate": 0.56
           },
           "level5_functional": {
             "n_evaluated": 100,
-            "tol_1pct_rate": 0.21,
-            "tol_5pct_rate": 0.21
+            "tol_1pct_rate": 0.7,
+            "tol_5pct_rate": 0.7
           }
         },
         "crossing_off": {
@@ -374,39 +374,39 @@
           "caveats": [],
           "level1_perception": {
             "n_evaluated": 100,
-            "map50": 0.6356193808123568,
-            "map50_95": 0.537607751308077,
-            "mean_port_oks": 0.9117389621116148,
-            "mean_port_l2_px": 0.9770517088691534,
+            "map50": 0.9938131639581298,
+            "map50_95": 0.9472335936150239,
+            "mean_port_oks": 0.9834083036317498,
+            "mean_port_l2_px": 0.45116356722015294,
             "mean_wire_iou": 0.9745721170938727,
-            "cer": 0.027909426013691417,
-            "wer": 0.0864
+            "cer": 0.006845708267509215,
+            "wer": 0.016
           },
           "level2_erc": {
             "n_evaluated": 100,
-            "pass_rate": 0.4,
-            "zero_dangling_rate": 0.68,
-            "dc_path_valid_rate": 0.82,
+            "pass_rate": 0.68,
+            "zero_dangling_rate": 0.83,
+            "dc_path_valid_rate": 0.9,
             "ground_valid_rate": 1.0,
             "unsupported_refusal_precision": null
           },
           "level3_topology": {
             "n_evaluated": 100,
-            "bipartite_isomorphism_rate": 0.0,
-            "mean_terminal_pair_f1": 0.5734311959693479,
-            "mean_edit_count": 22.26,
-            "mean_ned": 0.42656880403065217
+            "bipartite_isomorphism_rate": 0.06,
+            "mean_terminal_pair_f1": 0.8418316348379747,
+            "mean_edit_count": 8.56,
+            "mean_ned": 0.1581683651620252
           },
           "level4_executability": {
             "n_evaluated": 100,
-            "overall_rate": 0.4,
-            "op_rate": 0.4,
-            "ac_rate": 0.0
+            "overall_rate": 0.68,
+            "op_rate": 0.68,
+            "ac_rate": 0.46
           },
           "level5_functional": {
             "n_evaluated": 100,
-            "tol_1pct_rate": 0.0,
-            "tol_5pct_rate": 0.0
+            "tol_1pct_rate": 0.06,
+            "tol_5pct_rate": 0.06
           }
         },
         "crossing_twopass": {
@@ -419,39 +419,39 @@
           "caveats": [],
           "level1_perception": {
             "n_evaluated": 100,
-            "map50": 0.6356193808123568,
-            "map50_95": 0.537607751308077,
-            "mean_port_oks": 0.9117389621116148,
-            "mean_port_l2_px": 0.9770517088691534,
+            "map50": 0.9938131639581298,
+            "map50_95": 0.9472335936150239,
+            "mean_port_oks": 0.9834083036317498,
+            "mean_port_l2_px": 0.45116356722015294,
             "mean_wire_iou": 0.9745721170938727,
-            "cer": 0.027909426013691417,
-            "wer": 0.0864
+            "cer": 0.006845708267509215,
+            "wer": 0.016
           },
           "level2_erc": {
             "n_evaluated": 100,
-            "pass_rate": 0.27,
-            "zero_dangling_rate": 0.51,
-            "dc_path_valid_rate": 0.74,
+            "pass_rate": 0.76,
+            "zero_dangling_rate": 0.99,
+            "dc_path_valid_rate": 0.99,
             "ground_valid_rate": 1.0,
             "unsupported_refusal_precision": null
           },
           "level3_topology": {
             "n_evaluated": 100,
-            "bipartite_isomorphism_rate": 0.22,
-            "mean_terminal_pair_f1": 0.6268818493769112,
-            "mean_edit_count": 16.41,
-            "mean_ned": 0.3731181506230888
+            "bipartite_isomorphism_rate": 0.78,
+            "mean_terminal_pair_f1": 0.9599437217805936,
+            "mean_edit_count": 2.24,
+            "mean_ned": 0.040056278219406334
           },
           "level4_executability": {
             "n_evaluated": 100,
-            "overall_rate": 0.27,
-            "op_rate": 0.27,
-            "ac_rate": 0.0
+            "overall_rate": 0.76,
+            "op_rate": 0.76,
+            "ac_rate": 0.56
           },
           "level5_functional": {
             "n_evaluated": 100,
-            "tol_1pct_rate": 0.22,
-            "tol_5pct_rate": 0.22
+            "tol_1pct_rate": 0.69,
+            "tol_5pct_rate": 0.69
           }
         },
         "assoc_nearest": {
@@ -464,39 +464,39 @@
           "caveats": [],
           "level1_perception": {
             "n_evaluated": 100,
-            "map50": 0.6356193808123568,
-            "map50_95": 0.537607751308077,
-            "mean_port_oks": 0.9117389621116148,
-            "mean_port_l2_px": 0.9770517088691534,
+            "map50": 0.9938131639581298,
+            "map50_95": 0.9472335936150239,
+            "mean_port_oks": 0.9834083036317498,
+            "mean_port_l2_px": 0.45116356722015294,
             "mean_wire_iou": 0.9745721170938727,
-            "cer": 0.027909426013691417,
-            "wer": 0.0864
+            "cer": 0.006845708267509215,
+            "wer": 0.016
           },
           "level2_erc": {
             "n_evaluated": 100,
-            "pass_rate": 0.27,
-            "zero_dangling_rate": 0.51,
-            "dc_path_valid_rate": 0.74,
+            "pass_rate": 0.76,
+            "zero_dangling_rate": 0.99,
+            "dc_path_valid_rate": 0.99,
             "ground_valid_rate": 1.0,
             "unsupported_refusal_precision": null
           },
           "level3_topology": {
             "n_evaluated": 100,
-            "bipartite_isomorphism_rate": 0.22,
-            "mean_terminal_pair_f1": 0.6285565675733685,
-            "mean_edit_count": 16.33,
-            "mean_ned": 0.37144343242663147
+            "bipartite_isomorphism_rate": 0.79,
+            "mean_terminal_pair_f1": 0.9615566250064002,
+            "mean_edit_count": 2.14,
+            "mean_ned": 0.03844337499359988
           },
           "level4_executability": {
             "n_evaluated": 100,
-            "overall_rate": 0.27,
-            "op_rate": 0.27,
-            "ac_rate": 0.0
+            "overall_rate": 0.76,
+            "op_rate": 0.76,
+            "ac_rate": 0.56
           },
           "level5_functional": {
             "n_evaluated": 100,
-            "tol_1pct_rate": 0.22,
-            "tol_5pct_rate": 0.22
+            "tol_1pct_rate": 0.7,
+            "tol_5pct_rate": 0.7
           }
         }
       }
