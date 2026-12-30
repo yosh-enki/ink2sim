@@ -2,13 +2,10 @@
 
 from __future__ import annotations
 
-import base64
-import io
 import time
 from pathlib import Path
 
 import numpy as np
-from PIL import Image
 
 from ink2sim.domain.analysis import (
     AcSweepConfig,
@@ -21,6 +18,12 @@ from ink2sim.domain.ir import CircuitIR, ComponentNode, TextDetection
 from ink2sim.domain.layout import autoroute_manhattan_nets, snap_sketch_to_schematic_grid
 from ink2sim.domain.registry import ComponentType
 from ink2sim.pipeline.config import AssocMode, PipelineConfig, WireMode
+from ink2sim.pipeline.xray import (
+    _encode_xray_png as _encode_xray_png,
+)
+from ink2sim.pipeline.xray import (
+    build_five_stage_xray,
+)
 from ink2sim.ports.stages import (
     AssociatorPort,
     DetectorPort,
@@ -52,33 +55,6 @@ class PipelineUnavailableError(RuntimeError):
 
 def _elapsed_ms(start: float) -> float:
     return (time.perf_counter() - start) * 1000.0
-
-
-def _encode_xray_png(name: str, stage: str, array: np.ndarray) -> XRayArtifact:
-    if array.dtype == bool:
-        arr_u8 = np.ascontiguousarray(array.astype(np.uint8) * 255)
-    elif array.dtype == np.uint8:
-        arr_u8 = np.ascontiguousarray(array)
-    else:
-        arr_u8 = np.ascontiguousarray(np.clip(array, 0, 255).astype(np.uint8))
-
-    if arr_u8.ndim == 2:
-        pil_img = Image.fromarray(arr_u8, mode="L")
-    elif arr_u8.ndim == 3 and arr_u8.shape[2] == 3:
-        pil_img = Image.fromarray(arr_u8, mode="RGB")
-    else:
-        raise ValueError(f"Unsupported X-Ray array shape {arr_u8.shape} for '{name}'.")
-
-    buf = io.BytesIO()
-    pil_img.save(buf, format="PNG")
-    b64 = base64.b64encode(buf.getvalue()).decode("ascii")
-    return XRayArtifact(
-        name=name,
-        stage=stage,
-        image_b64=b64,
-        width=int(arr_u8.shape[1]),
-        height=int(arr_u8.shape[0]),
-    )
 
 
 def _apply_text_to_component(comp: ComponentNode, txt: TextDetection) -> bool:
@@ -382,10 +358,13 @@ class PipelineOrchestrator:
         t0 = time.perf_counter()
         matched_by_idx, unresolved_texts = self.associator.associate(component_dets, ocr_res.texts)
         kept_unresolved = list(unresolved_texts)
+        applied_by_idx: dict[int, list[TextDetection]] = {}
         for comp_idx, assigned_texts in matched_by_idx.items():
             comp = ir.components[comp_idx]
             for txt in assigned_texts:
-                if not _apply_text_to_component(comp, txt):
+                if _apply_text_to_component(comp, txt):
+                    applied_by_idx.setdefault(comp_idx, []).append(txt)
+                else:
                     kept_unresolved.append(txt)
         ir.unresolved_texts = kept_unresolved
         timings_ms["associate"] = _elapsed_ms(t0)
@@ -413,10 +392,25 @@ class PipelineOrchestrator:
         xray_artifacts: list[XRayArtifact] = []
         if include_xray:
             t0 = time.perf_counter()
-            for name, arr in wire_res.xray_steps.items():
-                xray_artifacts.append(_encode_xray_png(name, "wire", arr))
-            for name, arr in topo_xray.items():
-                xray_artifacts.append(_encode_xray_png(name, "topology", arr))
+            alt_wire_mode: WireMode | None = None
+            alt_wire_res = None
+            candidate_alt: WireMode = "ip" if self.config.wire_mode == "unet" else "unet"
+            if candidate_alt in self._alt_wire_segmenters:
+                alt_wire_mode = candidate_alt
+                alt_wire_res = self._alt_wire_segmenters[candidate_alt].extract_wires(norm)
+            xray_artifacts = build_five_stage_xray(
+                norm=norm,
+                detections=detections,
+                wire_res=wire_res,
+                active_wire_mode=self.config.wire_mode,
+                alt_wire_res=alt_wire_res,
+                alt_wire_mode=alt_wire_mode,
+                topo_xray=topo_xray,
+                ocr_texts=ocr_res.texts,
+                matched_by_idx=applied_by_idx,
+                ir=ir,
+                crossing_mode=self.config.crossing_mode,
+            )
             timings_ms["xray"] = _elapsed_ms(t0)
 
         return ParseResult(
