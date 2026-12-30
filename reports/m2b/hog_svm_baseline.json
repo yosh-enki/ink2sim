@@ -1,0 +1,101 @@
+{
+  "train_source": "SyntheticRlcGenerator(SYNTHETIC_TEMPLATE_SPLITS['train'], n=240, degraded=True)",
+  "val_source": "data/processed/yolo_pose/images/val",
+  "test_source": "data/processed/yolo_pose/images/test",
+  "train_images": 240,
+  "val_images": 100,
+  "test_images": 100,
+  "suites": {
+    "rlc_8_class": {
+      "suite": "rlc_8_class",
+      "train_crops": 1360,
+      "val_crops": 450,
+      "test_crops": 700,
+      "fit_seconds": 9.259,
+      "val": {
+        "accuracy": 1.0,
+        "macro_f1": 1.0,
+        "n_samples": 450,
+        "ms_per_crop": 0.438
+      },
+      "test": {
+        "accuracy": 1.0,
+        "macro_f1": 1.0,
+        "n_samples": 700,
+        "ms_per_crop": 0.507,
+        "per_class_f1": {
+          "resistor": 1.0,
+          "inductor": 1.0,
+          "capacitor": 1.0,
+          "vdc": 1.0,
+          "iac": 1.0,
+          "gnd": 1.0
+        }
+      },
+      "val_classes": [
+        "capacitor",
+        "gnd",
+        "inductor",
+        "resistor",
+        "vac"
+      ],
+      "test_classes": [
+        "capacitor",
+        "gnd",
+        "iac",
+        "inductor",
+        "resistor",
+        "vdc"
+      ],
+      "val_pred_count": 450
+    },
+    "all_non_text_symbols": {
+      "suite": "all_non_text_symbols",
+      "train_crops": 1920,
+      "val_crops": 550,
+      "test_crops": 1250,
+      "fit_seconds": 285.694,
+      "val": {
+        "accuracy": 1.0,
+        "macro_f1": 1.0,
+        "n_samples": 550,
+        "ms_per_crop": 0.429
+      },
+      "test": {
+        "accuracy": 1.0,
+        "macro_f1": 1.0,
+        "n_samples": 1250,
+        "ms_per_crop": 0.456,
+        "per_class_f1": {
+          "resistor": 1.0,
+          "inductor": 1.0,
+          "capacitor": 1.0,
+          "vdc": 1.0,
+          "iac": 1.0,
+          "gnd": 1.0,
+          "junction": 1.0,
+          "crossover": 1.0
+        }
+      },
+      "val_classes": [
+        "capacitor",
+        "gnd",
+        "inductor",
+        "junction",
+        "resistor",
+        "vac"
+      ],
+      "test_classes": [
+        "capacitor",
+        "crossover",
+        "gnd",
+        "iac",
+        "inductor",
+        "junction",
+        "resistor",
+        "vdc"
+      ],
+      "val_pred_count": 550
+    }
+  }
+}
