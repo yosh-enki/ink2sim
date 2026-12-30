@@ -39,6 +39,7 @@ research/literature-review-docs/
 *.ckpt
 *.onnx
 *.onnx.data
+models/manifest.yaml
 *.safetensors
 *.engine
 *.tflite

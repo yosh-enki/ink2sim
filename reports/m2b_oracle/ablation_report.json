@@ -1,0 +1,421 @@
+{
+  "schema_version": "1.0",
+  "use_oracle_perception": true,
+  "models_dir": null,
+  "manifest_version": null,
+  "port_oks_contingency_threshold": 0.75,
+  "matrix": [
+    {
+      "name": "ip_180_hungarian3",
+      "wire_mode": "ip",
+      "crossing_mode": "180deg",
+      "assoc_mode": "hungarian3"
+    },
+    {
+      "name": "ip_off_hungarian3",
+      "wire_mode": "ip",
+      "crossing_mode": "off",
+      "assoc_mode": "hungarian3"
+    },
+    {
+      "name": "ip_twopass_hungarian3",
+      "wire_mode": "ip",
+      "crossing_mode": "twopass",
+      "assoc_mode": "hungarian3"
+    },
+    {
+      "name": "ip_180_nearest",
+      "wire_mode": "ip",
+      "crossing_mode": "180deg",
+      "assoc_mode": "nearest"
+    }
+  ],
+  "datasets": {
+    "synthetic_degraded_val": {
+      "manifest_path": "data/processed/eval_manifests/val.json",
+      "n_total_samples": 100,
+      "caveats": [],
+      "runs": {
+        "ip_180_hungarian3": {
+          "config": {
+            "name": "ip_180_hungarian3",
+            "wire_mode": "ip",
+            "crossing_mode": "180deg",
+            "assoc_mode": "hungarian3"
+          },
+          "caveats": [],
+          "level1_perception": {
+            "n_evaluated": 100,
+            "map50": 1.0,
+            "map50_95": 1.0,
+            "mean_port_oks": 1.0,
+            "mean_port_l2_px": 0.0,
+            "mean_wire_iou": 0.6151482963338196,
+            "cer": 0.0,
+            "wer": 0.0
+          },
+          "level2_erc": {
+            "n_evaluated": 100,
+            "pass_rate": 1.0,
+            "zero_dangling_rate": 1.0,
+            "dc_path_valid_rate": 1.0,
+            "ground_valid_rate": 1.0,
+            "unsupported_refusal_precision": null
+          },
+          "level3_topology": {
+            "n_evaluated": 100,
+            "bipartite_isomorphism_rate": 1.0,
+            "mean_terminal_pair_f1": 1.0,
+            "mean_edit_count": 0.0,
+            "mean_ned": 0.0
+          },
+          "level4_executability": {
+            "n_evaluated": 100,
+            "overall_rate": 1.0,
+            "op_rate": 1.0,
+            "ac_rate": 1.0
+          },
+          "level5_functional": {
+            "n_evaluated": 100,
+            "tol_1pct_rate": 1.0,
+            "tol_5pct_rate": 1.0
+          }
+        },
+        "ip_off_hungarian3": {
+          "config": {
+            "name": "ip_off_hungarian3",
+            "wire_mode": "ip",
+            "crossing_mode": "off",
+            "assoc_mode": "hungarian3"
+          },
+          "caveats": [],
+          "level1_perception": {
+            "n_evaluated": 100,
+            "map50": 1.0,
+            "map50_95": 1.0,
+            "mean_port_oks": 1.0,
+            "mean_port_l2_px": 0.0,
+            "mean_wire_iou": 0.6151482963338196,
+            "cer": 0.0,
+            "wer": 0.0
+          },
+          "level2_erc": {
+            "n_evaluated": 100,
+            "pass_rate": 1.0,
+            "zero_dangling_rate": 1.0,
+            "dc_path_valid_rate": 1.0,
+            "ground_valid_rate": 1.0,
+            "unsupported_refusal_precision": null
+          },
+          "level3_topology": {
+            "n_evaluated": 100,
+            "bipartite_isomorphism_rate": 1.0,
+            "mean_terminal_pair_f1": 1.0,
+            "mean_edit_count": 0.0,
+            "mean_ned": 0.0
+          },
+          "level4_executability": {
+            "n_evaluated": 100,
+            "overall_rate": 1.0,
+            "op_rate": 1.0,
+            "ac_rate": 1.0
+          },
+          "level5_functional": {
+            "n_evaluated": 100,
+            "tol_1pct_rate": 1.0,
+            "tol_5pct_rate": 1.0
+          }
+        },
+        "ip_twopass_hungarian3": {
+          "config": {
+            "name": "ip_twopass_hungarian3",
+            "wire_mode": "ip",
+            "crossing_mode": "twopass",
+            "assoc_mode": "hungarian3"
+          },
+          "caveats": [],
+          "level1_perception": {
+            "n_evaluated": 100,
+            "map50": 1.0,
+            "map50_95": 1.0,
+            "mean_port_oks": 1.0,
+            "mean_port_l2_px": 0.0,
+            "mean_wire_iou": 0.6151482963338196,
+            "cer": 0.0,
+            "wer": 0.0
+          },
+          "level2_erc": {
+            "n_evaluated": 100,
+            "pass_rate": 1.0,
+            "zero_dangling_rate": 1.0,
+            "dc_path_valid_rate": 1.0,
+            "ground_valid_rate": 1.0,
+            "unsupported_refusal_precision": null
+          },
+          "level3_topology": {
+            "n_evaluated": 100,
+            "bipartite_isomorphism_rate": 1.0,
+            "mean_terminal_pair_f1": 1.0,
+            "mean_edit_count": 0.0,
+            "mean_ned": 0.0
+          },
+          "level4_executability": {
+            "n_evaluated": 100,
+            "overall_rate": 1.0,
+            "op_rate": 1.0,
+            "ac_rate": 1.0
+          },
+          "level5_functional": {
+            "n_evaluated": 100,
+            "tol_1pct_rate": 1.0,
+            "tol_5pct_rate": 1.0
+          }
+        },
+        "ip_180_nearest": {
+          "config": {
+            "name": "ip_180_nearest",
+            "wire_mode": "ip",
+            "crossing_mode": "180deg",
+            "assoc_mode": "nearest"
+          },
+          "caveats": [],
+          "level1_perception": {
+            "n_evaluated": 100,
+            "map50": 1.0,
+            "map50_95": 1.0,
+            "mean_port_oks": 1.0,
+            "mean_port_l2_px": 0.0,
+            "mean_wire_iou": 0.6151482963338196,
+            "cer": 0.0,
+            "wer": 0.0
+          },
+          "level2_erc": {
+            "n_evaluated": 100,
+            "pass_rate": 1.0,
+            "zero_dangling_rate": 1.0,
+            "dc_path_valid_rate": 1.0,
+            "ground_valid_rate": 1.0,
+            "unsupported_refusal_precision": null
+          },
+          "level3_topology": {
+            "n_evaluated": 100,
+            "bipartite_isomorphism_rate": 1.0,
+            "mean_terminal_pair_f1": 1.0,
+            "mean_edit_count": 0.0,
+            "mean_ned": 0.0
+          },
+          "level4_executability": {
+            "n_evaluated": 100,
+            "overall_rate": 1.0,
+            "op_rate": 1.0,
+            "ac_rate": 1.0
+          },
+          "level5_functional": {
+            "n_evaluated": 100,
+            "tol_1pct_rate": 1.0,
+            "tol_5pct_rate": 1.0
+          }
+        }
+      }
+    },
+    "synthetic_degraded_test": {
+      "manifest_path": "data/processed/eval_manifests/synthetic_degraded_test.json",
+      "n_total_samples": 100,
+      "caveats": [],
+      "runs": {
+        "ip_180_hungarian3": {
+          "config": {
+            "name": "ip_180_hungarian3",
+            "wire_mode": "ip",
+            "crossing_mode": "180deg",
+            "assoc_mode": "hungarian3"
+          },
+          "caveats": [],
+          "level1_perception": {
+            "n_evaluated": 100,
+            "map50": 1.0,
+            "map50_95": 1.0,
+            "mean_port_oks": 1.0,
+            "mean_port_l2_px": 0.0,
+            "mean_wire_iou": 0.6147272390091806,
+            "cer": 0.0,
+            "wer": 0.0
+          },
+          "level2_erc": {
+            "n_evaluated": 100,
+            "pass_rate": 1.0,
+            "zero_dangling_rate": 1.0,
+            "dc_path_valid_rate": 1.0,
+            "ground_valid_rate": 1.0,
+            "unsupported_refusal_precision": null
+          },
+          "level3_topology": {
+            "n_evaluated": 100,
+            "bipartite_isomorphism_rate": 1.0,
+            "mean_terminal_pair_f1": 1.0,
+            "mean_edit_count": 0.0,
+            "mean_ned": 0.0
+          },
+          "level4_executability": {
+            "n_evaluated": 100,
+            "overall_rate": 1.0,
+            "op_rate": 1.0,
+            "ac_rate": 1.0
+          },
+          "level5_functional": {
+            "n_evaluated": 100,
+            "tol_1pct_rate": 1.0,
+            "tol_5pct_rate": 1.0
+          }
+        },
+        "ip_off_hungarian3": {
+          "config": {
+            "name": "ip_off_hungarian3",
+            "wire_mode": "ip",
+            "crossing_mode": "off",
+            "assoc_mode": "hungarian3"
+          },
+          "caveats": [],
+          "level1_perception": {
+            "n_evaluated": 100,
+            "map50": 1.0,
+            "map50_95": 1.0,
+            "mean_port_oks": 1.0,
+            "mean_port_l2_px": 0.0,
+            "mean_wire_iou": 0.6147272390091806,
+            "cer": 0.0,
+            "wer": 0.0
+          },
+          "level2_erc": {
+            "n_evaluated": 100,
+            "pass_rate": 1.0,
+            "zero_dangling_rate": 1.0,
+            "dc_path_valid_rate": 1.0,
+            "ground_valid_rate": 1.0,
+            "unsupported_refusal_precision": null
+          },
+          "level3_topology": {
+            "n_evaluated": 100,
+            "bipartite_isomorphism_rate": 0.0,
+            "mean_terminal_pair_f1": 0.8443548387096774,
+            "mean_edit_count": 8.0,
+            "mean_ned": 0.15564516129032258
+          },
+          "level4_executability": {
+            "n_evaluated": 100,
+            "overall_rate": 1.0,
+            "op_rate": 1.0,
+            "ac_rate": 1.0
+          },
+          "level5_functional": {
+            "n_evaluated": 100,
+            "tol_1pct_rate": 0.0,
+            "tol_5pct_rate": 0.0
+          }
+        },
+        "ip_twopass_hungarian3": {
+          "config": {
+            "name": "ip_twopass_hungarian3",
+            "wire_mode": "ip",
+            "crossing_mode": "twopass",
+            "assoc_mode": "hungarian3"
+          },
+          "caveats": [],
+          "level1_perception": {
+            "n_evaluated": 100,
+            "map50": 1.0,
+            "map50_95": 1.0,
+            "mean_port_oks": 1.0,
+            "mean_port_l2_px": 0.0,
+            "mean_wire_iou": 0.6147272390091806,
+            "cer": 0.0,
+            "wer": 0.0
+          },
+          "level2_erc": {
+            "n_evaluated": 100,
+            "pass_rate": 1.0,
+            "zero_dangling_rate": 1.0,
+            "dc_path_valid_rate": 1.0,
+            "ground_valid_rate": 1.0,
+            "unsupported_refusal_precision": null
+          },
+          "level3_topology": {
+            "n_evaluated": 100,
+            "bipartite_isomorphism_rate": 1.0,
+            "mean_terminal_pair_f1": 1.0,
+            "mean_edit_count": 0.0,
+            "mean_ned": 0.0
+          },
+          "level4_executability": {
+            "n_evaluated": 100,
+            "overall_rate": 1.0,
+            "op_rate": 1.0,
+            "ac_rate": 1.0
+          },
+          "level5_functional": {
+            "n_evaluated": 100,
+            "tol_1pct_rate": 1.0,
+            "tol_5pct_rate": 1.0
+          }
+        },
+        "ip_180_nearest": {
+          "config": {
+            "name": "ip_180_nearest",
+            "wire_mode": "ip",
+            "crossing_mode": "180deg",
+            "assoc_mode": "nearest"
+          },
+          "caveats": [],
+          "level1_perception": {
+            "n_evaluated": 100,
+            "map50": 1.0,
+            "map50_95": 1.0,
+            "mean_port_oks": 1.0,
+            "mean_port_l2_px": 0.0,
+            "mean_wire_iou": 0.6147272390091806,
+            "cer": 0.0,
+            "wer": 0.0
+          },
+          "level2_erc": {
+            "n_evaluated": 100,
+            "pass_rate": 1.0,
+            "zero_dangling_rate": 1.0,
+            "dc_path_valid_rate": 1.0,
+            "ground_valid_rate": 1.0,
+            "unsupported_refusal_precision": null
+          },
+          "level3_topology": {
+            "n_evaluated": 100,
+            "bipartite_isomorphism_rate": 1.0,
+            "mean_terminal_pair_f1": 1.0,
+            "mean_edit_count": 0.0,
+            "mean_ned": 0.0
+          },
+          "level4_executability": {
+            "n_evaluated": 100,
+            "overall_rate": 1.0,
+            "op_rate": 1.0,
+            "ac_rate": 1.0
+          },
+          "level5_functional": {
+            "n_evaluated": 100,
+            "tol_1pct_rate": 1.0,
+            "tol_5pct_rate": 1.0
+          }
+        }
+      }
+    }
+  },
+  "caveats_by_dataset": {
+    "synthetic_degraded_val": [],
+    "synthetic_degraded_test": []
+  },
+  "port_head_contingency": {
+    "threshold": 0.75,
+    "triggered": false,
+    "triggered_splits": [],
+    "real_camera_splits_evaluated": 0,
+    "recommendation": null
+  },
+  "hog_svm_benchmark": null
+}
