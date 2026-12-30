@@ -55,8 +55,8 @@ body,
 .lt-toolbar {
   display: flex;
   align-items: center;
-  gap: 6px;
-  padding: 5px 10px;
+  gap: 5px;
+  padding: 4px 8px;
   background: var(--chrome-bg);
   border-bottom: 1px solid var(--chrome-border);
   flex-wrap: wrap;
@@ -191,7 +191,7 @@ body,
 
 .lt-inline-input {
   height: 26px;
-  width: 62px;
+  width: 52px;
   padding: 0 5px;
   border: 1px solid var(--chrome-border);
   border-radius: 3px;
@@ -265,21 +265,22 @@ body,
 .lt-tag {
   font-family: var(--font-mono);
   font-size: 10px;
-  padding: 1px 4px;
+  padding: 1px 5px;
   border-radius: 2px;
   background: #e2e8f0;
   color: #1e293b;
-  text-transform: uppercase;
 }
 
 .lt-tag.ac {
   background: #dbeafe;
   color: #1d4ed8;
+  text-transform: uppercase;
 }
 
 .lt-tag.dc {
   background: #dcfce7;
   color: #15803d;
+  text-transform: uppercase;
 }
 
 /* Main Split Workspace */

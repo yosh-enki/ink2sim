@@ -305,8 +305,8 @@ export const Toolbar: React.FC<ToolbarProps> = ({
           value={pipelineMode}
           onChange={(e) => onChangePipelineMode(e.target.value as PipelineMode)}
         >
-          <option value="dl_hybrid">DL Hybrid (YOLO26 + U-Net++)</option>
-          <option value="ip_baseline">Classical IP Baseline</option>
+          <option value="dl_hybrid">DL Hybrid (U-Net++)</option>
+          <option value="ip_baseline">Classical IP</option>
         </select>
 
         <button

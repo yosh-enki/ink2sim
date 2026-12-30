@@ -68,13 +68,21 @@ function pickDefaultTraces(
   if (!sim?.converged || !sim.ac_sweep) {
     return [];
   }
-  const nodeKeys = Object.keys(sim.ac_sweep.node_traces);
-  if (nodeKeys.length === 0) {
+  const nodeEntries = Object.entries(sim.ac_sweep.node_traces);
+  if (nodeEntries.length === 0) {
     return [];
   }
-  const preferred =
-    nodeKeys.find((k) => /out/i.test(k)) ??
-    nodeKeys[nodeKeys.length - 1];
+  // Prefer an output node with a detected -3 dB cutoff, then explicit OUT label, then highest dynamic range.
+  const withCutoff = nodeEntries.find(([, tr]) => tr.cutoff_hz.length > 0);
+  const namedOut = nodeEntries.find(([k]) => /out/i.test(k));
+  const mostDynamic = [...nodeEntries].sort(([, a], [, b]) => {
+    const spanA =
+      a.mag_db.length > 0 ? Math.max(...a.mag_db) - Math.min(...a.mag_db) : 0;
+    const spanB =
+      b.mag_db.length > 0 ? Math.max(...b.mag_db) - Math.min(...b.mag_db) : 0;
+    return spanB - spanA;
+  })[0];
+  const preferred = (withCutoff ?? namedOut ?? mostDynamic)[0];
   const net = ir.nets.find((n) => n.id === preferred);
   return [
     {
