@@ -737,3 +737,48 @@ def test_component_agnostic_nms_runs_before_port_refiner() -> None:
     out = det.detect(_make_normalized_image(rgb))
     assert len(out) == 1
     assert spy.seen_counts == [1]
+
+
+def test_text_nms_suppresses_duplicate_text_boxes_only() -> None:
+    """S1b: same-class text NMS removes duplicate overlapping text boxes while preserving
+    separate nearby labels, components, junctions, crossovers, and unsupported symbols."""
+    rgb = np.full((1024, 1024, 3), 255, dtype=np.uint8)
+    txt_id = float(REGISTRY[ComponentType.TEXT].class_id)
+    r_id = float(REGISTRY[ComponentType.RESISTOR].class_id)
+    junc_id = float(REGISTRY[ComponentType.JUNCTION].class_id)
+    unsup_id = float(REGISTRY[ComponentType.UNSUPPORTED_SYMBOL].class_id)
+
+    preds = np.array(
+        [
+            # Duplicate text boxes (IoU ~0.92) -> lower-confidence duplicate dropped.
+            [100.0, 100.0, 160.0, 130.0, 0.94, txt_id, *([0.0] * 12)],
+            [101.0, 101.0, 159.0, 129.0, 0.61, txt_id, *([0.0] * 12)],
+            # Distinct nearby text box (IoU = 0.0) -> must survive.
+            [100.0, 136.0, 150.0, 162.0, 0.88, txt_id, *([0.0] * 12)],
+            # Overlapping component / junction / unsupported_symbol -> never suppressed by text NMS.
+            [100.0, 100.0, 160.0, 130.0, 0.50, r_id, *([0.0] * 12)],
+            [100.0, 100.0, 160.0, 130.0, 0.45, junc_id, *([0.0] * 12)],
+            [100.0, 100.0, 160.0, 130.0, 0.40, unsup_id, *([0.0] * 12)],
+        ],
+        dtype=np.float32,
+    )[None, ...]
+    model_bytes = _build_constant_output_onnx_bytes(preds, input_shape=[1, 3, 1024, 1024])
+
+    det_off = YoloPoseDetector(session=_make_ort_session(model_bytes), text_nms_iou=None)
+    assert len(det_off.detect(_make_normalized_image(rgb))) == 6
+
+    det_on = YoloPoseDetector(session=_make_ort_session(model_bytes), text_nms_iou=0.50)
+    kept = det_on.detect(_make_normalized_image(rgb))
+    assert len(kept) == 5
+    kept_pairs = [(d.type, round(d.confidence, 2)) for d in kept]
+    assert (ComponentType.TEXT, 0.94) in kept_pairs
+    assert (ComponentType.TEXT, 0.61) not in kept_pairs
+    assert (ComponentType.TEXT, 0.88) in kept_pairs
+    assert (ComponentType.RESISTOR, 0.50) in kept_pairs
+    assert (ComponentType.JUNCTION, 0.45) in kept_pairs
+    assert (ComponentType.UNSUPPORTED_SYMBOL, 0.40) in kept_pairs
+
+    with pytest.raises(ValueError, match="text_nms_iou"):
+        YoloPoseDetector(session=_make_ort_session(model_bytes), text_nms_iou=1.5)
+    with pytest.raises(ValueError, match="text_nms_iou"):
+        YoloPoseDetector(session=_make_ort_session(model_bytes), text_nms_iou=-0.1)

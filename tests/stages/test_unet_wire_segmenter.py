@@ -249,3 +249,64 @@ def test_unet_wire_segmenter_validates_inputs() -> None:
     )
     with pytest.raises(ValueError, match="rgb_u8"):
         seg.extract_wires(bad_img)
+
+
+def test_hysteresis_thresholding_reconnects_faint_wire_gap_without_keeping_isolated_noise() -> None:
+    """S6: dual-threshold hysteresis recovers faint wire segments connected to strong wire
+    seeds while rejecting isolated mid-probability background noise."""
+    h, w = 128, 128
+    prob = np.zeros((h, w), dtype=np.float32)
+    # Strong wire on left and right (p=0.85), bridged by a faint pencil gap (p=0.28).
+    prob[60:64, 10:50] = 0.85
+    prob[60:64, 50:78] = 0.28
+    prob[60:64, 78:118] = 0.85
+    # Isolated grid/shadow speckle (p=0.35, large enough to survive min_component_area) -> reject!
+    prob[10:20, 10:20] = 0.35
+
+    class _FixedProbSession:
+        def get_inputs(self) -> list[_DummyInputMeta]:
+            return [_DummyInputMeta("input")]
+
+        def get_providers(self) -> list[str]:
+            return ["CPUExecutionProvider"]
+
+        def run(self, output_names: Any, feed_dict: dict[str, np.ndarray]) -> list[np.ndarray]:
+            n = feed_dict["input"].shape[0]
+            tile = np.zeros((n, 1, 256, 256), dtype=np.float32)
+            tile[:, 0, :h, :w] = prob
+            return [tile]
+
+    rgb = np.full((h, w, 3), 240, dtype=np.uint8)
+    img = _make_normalized_image(rgb)
+
+    # Single threshold (0.50): misses the faint gap at x=64.
+    single = UnetWireSegmenter(
+        session=_FixedProbSession(),
+        tile_size=256,
+        threshold=0.50,
+        low_threshold=None,
+        output_is_logits=False,
+    )
+    res_single = single.extract_wires(img)
+    assert not res_single.binary_mask[62, 64]
+    assert not res_single.binary_mask[15, 15]
+
+    # Hysteresis (high=0.55, low=0.20): bridges the faint gap while still rejecting isolated noise.
+    hyst = UnetWireSegmenter(
+        session=_FixedProbSession(),
+        tile_size=256,
+        threshold=0.55,
+        low_threshold=0.20,
+        output_is_logits=False,
+    )
+    res_hyst = hyst.extract_wires(img)
+    assert res_hyst.binary_mask[62, 64]
+    assert not res_hyst.binary_mask[15, 15]
+
+    with pytest.raises(ValueError, match="low_threshold"):
+        UnetWireSegmenter(
+            session=_FixedProbSession(),
+            threshold=0.50,
+            low_threshold=0.60,
+            output_is_logits=False,
+        )

@@ -28,6 +28,9 @@ _STRUCTURAL_TYPES: frozenset[ComponentType] = frozenset(
 )
 _OHM_ALIASES: frozenset[str] = frozenset({"Ω", "ohm", "R"})
 _OCR_PENALTY_WEIGHT = 20.0
+_EDGE_CENTROID_TIEBREAKER = 0.1
+
+ScaleMode = Literal["centroid", "edge"]
 
 
 def _bbox_center(bbox: tuple[float, float, float, float]) -> tuple[float, float]:
@@ -47,13 +50,40 @@ def _centroid_distance(
     return math.hypot(tx - cx, ty - cy)
 
 
+def _bbox_edge_distance(
+    comp_bbox: tuple[float, float, float, float],
+    text_bbox: tuple[float, float, float, float],
+) -> float:
+    dx = max(0.0, max(comp_bbox[0] - text_bbox[2], text_bbox[0] - comp_bbox[2]))
+    dy = max(0.0, max(comp_bbox[1] - text_bbox[3], text_bbox[1] - comp_bbox[3]))
+    return math.hypot(dx, dy)
+
+
+def _effective_distance(
+    comp_bbox: tuple[float, float, float, float],
+    text_bbox: tuple[float, float, float, float],
+    scale_mode: ScaleMode = "centroid",
+) -> float:
+    cd = _centroid_distance(comp_bbox, text_bbox)
+    if scale_mode == "edge":
+        return _bbox_edge_distance(comp_bbox, text_bbox) + _EDGE_CENTROID_TIEBREAKER * cd
+    return cd
+
+
 def _within_scale(
     comp_bbox: tuple[float, float, float, float],
     text_bbox: tuple[float, float, float, float],
     scale_alpha: float,
+    scale_mode: ScaleMode = "centroid",
 ) -> bool:
     tw, th = _bbox_dims(text_bbox)
-    max_dist = scale_alpha * max(tw, th)
+    text_size = max(tw, th)
+    if scale_mode == "edge":
+        cw, ch = _bbox_dims(comp_bbox)
+        comp_diag = math.hypot(cw, ch)
+        max_dist = scale_alpha * max(comp_diag, text_size)
+        return _bbox_edge_distance(comp_bbox, text_bbox) <= max_dist
+    max_dist = scale_alpha * text_size
     return _centroid_distance(comp_bbox, text_bbox) <= max_dist
 
 
@@ -87,6 +117,7 @@ def _pair_cost(
     parsed: ParsedLabel,
     *,
     is_refdes_pass: bool,
+    scale_mode: ScaleMode = "centroid",
 ) -> float:
     cx, cy = _bbox_center(comp.bbox)
     cw, ch = _bbox_dims(comp.bbox)
@@ -94,7 +125,7 @@ def _pair_cost(
     tw, th = _bbox_dims(text.bbox)
     dx = abs(tx - cx)
     dy = abs(ty - cy)
-    dist = math.hypot(dx, dy)
+    dist = _effective_distance(comp.bbox, text.bbox, scale_mode=scale_mode)
 
     h_aligned = dx <= max(cw * 0.6, tw * 0.5)
     v_aligned = dy <= max(ch * 0.6, th * 0.5)
@@ -168,13 +199,19 @@ class HungarianAssociator:
         self,
         mode: Literal["hungarian3", "nearest"] = "hungarian3",
         scale_alpha: float = 4.0,
+        scale_mode: ScaleMode = "centroid",
     ) -> None:
         if mode not in ("hungarian3", "nearest"):
             raise ValueError(f"Unsupported mode {mode!r}; expected 'hungarian3' or 'nearest'.")
+        if scale_mode not in ("centroid", "edge"):
+            raise ValueError(
+                f"Unsupported scale_mode {scale_mode!r}; expected 'centroid' or 'edge'."
+            )
         if not math.isfinite(scale_alpha) or scale_alpha <= 0.0:
             raise ValueError(f"scale_alpha must be finite and > 0, got {scale_alpha!r}.")
         self.mode = mode
         self.scale_alpha = scale_alpha
+        self.scale_mode: ScaleMode = scale_mode
 
     def associate(
         self,
@@ -206,12 +243,15 @@ class HungarianAssociator:
             best_dist = math.inf
             for c_idx in eligible_indices:
                 comp = components[c_idx]
-                dist = _centroid_distance(comp.bbox, text.bbox)
+                dist = _effective_distance(comp.bbox, text.bbox, scale_mode=self.scale_mode)
                 if dist < best_dist:
                     best_dist = dist
                     best_idx = c_idx
             if best_idx is not None and _within_scale(
-                components[best_idx].bbox, text.bbox, self.scale_alpha
+                components[best_idx].bbox,
+                text.bbox,
+                self.scale_alpha,
+                scale_mode=self.scale_mode,
             ):
                 matched[best_idx].append(text)
             else:
@@ -229,7 +269,12 @@ class HungarianAssociator:
         for t_idx, text in enumerate(texts):
             for c_idx in eligible_indices:
                 comp = components[c_idx]
-                if not _within_scale(comp.bbox, text.bbox, self.scale_alpha):
+                if not _within_scale(
+                    comp.bbox,
+                    text.bbox,
+                    self.scale_alpha,
+                    scale_mode=self.scale_mode,
+                ):
                     continue
                 parsed = parse_engineering_label(text.raw_text, component_hint=comp.type)
                 if not _is_pair_compatible(comp.type, parsed):
@@ -247,7 +292,11 @@ class HungarianAssociator:
             if not _has_value(parsed):
                 continue
             value_costs[(t_idx, c_idx)] = _pair_cost(
-                components[c_idx], texts[t_idx], parsed, is_refdes_pass=False
+                components[c_idx],
+                texts[t_idx],
+                parsed,
+                is_refdes_pass=False,
+                scale_mode=self.scale_mode,
             )
             value_text_set.add(t_idx)
 
@@ -270,7 +319,11 @@ class HungarianAssociator:
             if parsed.refdes is None or _has_value(parsed):
                 continue
             refdes_costs[(t_idx, c_idx)] = _pair_cost(
-                components[c_idx], texts[t_idx], parsed, is_refdes_pass=True
+                components[c_idx],
+                texts[t_idx],
+                parsed,
+                is_refdes_pass=True,
+                scale_mode=self.scale_mode,
             )
             refdes_text_set.add(t_idx)
 

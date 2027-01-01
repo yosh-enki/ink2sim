@@ -70,6 +70,26 @@ def _sigmoid(logits: np.ndarray) -> np.ndarray:
     return 1.0 / (1.0 + np.exp(-clipped))
 
 
+def _apply_hysteresis_threshold(
+    prob_map: np.ndarray,
+    high_threshold: float,
+    low_threshold: float,
+) -> np.ndarray:
+    """Keep 8-connected components of ``prob >= low`` seeded by ``prob >= high``."""
+    strong = prob_map >= high_threshold
+    if not np.any(strong):
+        return np.zeros(prob_map.shape, dtype=bool)
+    weak = prob_map >= low_threshold
+    num_labels, labels = cv2.connectedComponents(weak.astype(np.uint8), connectivity=8)
+    if num_labels <= 1:
+        return np.zeros(prob_map.shape, dtype=bool)
+    strong_labels = np.unique(labels[strong])
+    keep = np.zeros(num_labels, dtype=bool)
+    keep[strong_labels] = True
+    keep[0] = False
+    return np.ascontiguousarray(keep[labels], dtype=bool)
+
+
 class UnetWireSegmenter:
     """Segments wire strokes via 4-origin tiled ONNX inference, blending, and 1px thinning."""
 
@@ -81,6 +101,7 @@ class UnetWireSegmenter:
         device: DevicePreference = "auto",
         tile_size: int = 256,
         threshold: float = 0.5,
+        low_threshold: float | None = None,
         batch_size: int = 8,
         min_component_area: int = 16,
         output_is_logits: bool = True,
@@ -89,6 +110,14 @@ class UnetWireSegmenter:
             raise ValueError(f"tile_size must be a positive integer, got {tile_size!r}.")
         if not _is_finite_real(threshold) or not (0.0 <= float(threshold) <= 1.0):
             raise ValueError(f"threshold must be a finite number in [0, 1], got {threshold!r}.")
+        if low_threshold is not None and (
+            not _is_finite_real(low_threshold)
+            or not (0.0 <= float(low_threshold) <= float(threshold))
+        ):
+            raise ValueError(
+                "low_threshold must be None or a finite number in [0, threshold], "
+                f"got {low_threshold!r} (threshold={threshold!r})."
+            )
         if not _is_valid_int(batch_size) or batch_size <= 0:
             raise ValueError(f"batch_size must be a positive integer, got {batch_size!r}.")
         if not _is_valid_int(min_component_area) or min_component_area < 0:
@@ -107,6 +136,9 @@ class UnetWireSegmenter:
         self.device: DevicePreference = device
         self.tile_size = tile_size
         self.threshold = float(threshold)
+        self.low_threshold: float | None = (
+            None if low_threshold is None else float(low_threshold)
+        )
         self.batch_size = batch_size
         self.min_component_area = min_component_area
         self.output_is_logits = output_is_logits
@@ -208,7 +240,12 @@ class UnetWireSegmenter:
             1.0,
         ).astype(np.float32, copy=False)
 
-        raw_binary = prob_map >= self.threshold
+        if self.low_threshold is not None:
+            raw_binary = _apply_hysteresis_threshold(
+                prob_map, self.threshold, self.low_threshold
+            )
+        else:
+            raw_binary = prob_map >= self.threshold
         if self.min_component_area > 0:
             binary_u8 = np.ascontiguousarray(raw_binary.astype(np.uint8) * 255)
             _, labels, stats, _ = cv2.connectedComponentsWithStats(binary_u8, connectivity=8)

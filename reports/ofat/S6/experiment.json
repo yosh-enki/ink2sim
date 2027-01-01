@@ -1,0 +1,160 @@
+{
+  "schema_version": "1.0",
+  "timestamp_utc": "2027-01-01T10:31:10.415855+00:00",
+  "exp_id": "S6",
+  "track": "S",
+  "parent_anchor": "S1b",
+  "single_factor_changed": "Hysteresis wire thresholding (high=0.55, low=0.25); E0-stress L3Iso +6.0pts, L5 +2.0pts",
+  "decision": "PROMOTE",
+  "models_dir": "models",
+  "manifest_version": "m2-l4-v2",
+  "val_manifest": "data/processed/eval_manifests/val.json",
+  "config": {
+    "mode": "dl_hybrid",
+    "wire_mode": "unet",
+    "crossing_mode": "180deg",
+    "assoc_mode": "hungarian3",
+    "assoc_scale_mode": "centroid",
+    "assoc_scale_alpha": 4.0,
+    "long_side": 1024,
+    "bleed_floating_ac": false,
+    "ngspice_timeout_s": 10.0,
+    "models_dir": null,
+    "device": "cuda",
+    "det_conf_threshold": 0.25,
+    "det_component_nms_iou": 0.55,
+    "det_text_nms_iou": 0.65,
+    "wire_threshold": 0.55,
+    "wire_low_threshold": 0.25,
+    "ocr_decode_mode": "grammar_beam",
+    "ocr_beam_width": 5,
+    "ocr_grammar_bonus": 2.0
+  },
+  "eval_val": {
+    "manifest_path": "data/processed/eval_manifests/val.json",
+    "n_total_samples": 100,
+    "use_oracle_perception": false,
+    "levels_requested": [
+      1,
+      2,
+      3,
+      4,
+      5
+    ],
+    "caveats": [],
+    "level1_perception": {
+      "n_evaluated": 100,
+      "map50": 0.99686355598029,
+      "map50_95": 0.9362772040237543,
+      "mean_port_oks": 0.9824109736542924,
+      "mean_port_l2_px": 0.4598375170779697,
+      "mean_wire_iou": 0.9740405084763952,
+      "cer": 0.005265467310223783,
+      "wer": 0.01125
+    },
+    "level2_erc": {
+      "n_evaluated": 100,
+      "pass_rate": 0.99,
+      "zero_dangling_rate": 0.99,
+      "dc_path_valid_rate": 1.0,
+      "ground_valid_rate": 1.0,
+      "unsupported_refusal_precision": null
+    },
+    "level3_topology": {
+      "n_evaluated": 100,
+      "bipartite_isomorphism_rate": 0.99,
+      "mean_terminal_pair_f1": 0.9957142857142857,
+      "mean_edit_count": 0.03,
+      "mean_ned": 0.004285714285714285
+    },
+    "level4_executability": {
+      "n_evaluated": 100,
+      "overall_rate": 0.99,
+      "op_rate": 0.99,
+      "ac_rate": 0.99
+    },
+    "level5_functional": {
+      "n_evaluated": 100,
+      "tol_1pct_rate": 0.92,
+      "tol_5pct_rate": 0.93
+    }
+  },
+  "deltas_vs_anchor": {
+    "l1_map50": 0.0,
+    "l1_map50_95": 0.0,
+    "l1_port_oks": 0.0,
+    "l1_wire_iou": -0.0031978621529415996,
+    "l1_cer": 0.0,
+    "l1_wer": 0.0,
+    "l2_erc_pass": 0.0,
+    "l2_zero_dangling": 0.0,
+    "l3_iso": 0.0,
+    "l3_f1": 0.0,
+    "l3_edit_count": 0.0,
+    "l4_overall": 0.0,
+    "l4_op": 0.0,
+    "l4_ac": 0.0,
+    "l5_tol_1pct": 0.0,
+    "l5_tol_5pct": 0.0
+  },
+  "diagnostics_val": {
+    "n_samples": 100,
+    "overlap_iou_threshold": 0.45,
+    "erc_failed_samples": 1,
+    "erc_error_counts": {
+      "DANGLING_PIN": 1
+    },
+    "erc_warning_counts": {},
+    "unresolved_texts_total": 7,
+    "samples_with_unresolved_texts": 6,
+    "samples_with_component_overlap": 0,
+    "component_overlap_pairs_total": 0,
+    "overlap_pair_types": {},
+    "erc_failed_sample_ids": [
+      "sample_74"
+    ]
+  },
+  "runtime_summary": {
+    "providers": [
+      "CUDAExecutionProvider",
+      "CPUExecutionProvider"
+    ],
+    "median_latency_ms": 204.5,
+    "p95_latency_ms": 347.7,
+    "peak_vram_gib": 1.477,
+    "stage_median_ms": {
+      "associate": 0.246633499955351,
+      "detect": 31.081728499884775,
+      "erc": 0.2512864998607256,
+      "layout": 0.39317699975072173,
+      "ocr": 5.668891499908568,
+      "preprocess": 7.708411999828968,
+      "refine": 0.0006465002115874086,
+      "topology": 25.728952999770627,
+      "wire": 133.45081399984338
+    },
+    "passed_latency_gate": true,
+    "passed_vram_gate": true,
+    "passed": true
+  },
+  "summary_row": {
+    "exp_id": "S6",
+    "track": "S",
+    "parent_anchor": "S1b",
+    "single_factor_changed": "Hysteresis wire thresholding (high=0.55, low=0.25); E0-stress L3Iso +6.0pts, L5 +2.0pts",
+    "val_primary_metric": "val L5@1%=0.920 / L3Iso=0.990; stress L3Iso=0.480 (+0.060), L5=0.160 (+0.020)",
+    "val_l1_map50": "0.997 (+0.000)",
+    "val_l1_cer": "0.005 (+0.000)",
+    "val_l2_erc": "0.990 (+0.000)",
+    "val_l3_iso": "0.990 (+0.000)",
+    "val_l3_f1": "0.996 (+0.000)",
+    "val_l4_ac": "0.990 (+0.000)",
+    "val_l5_1pct": "0.920 (+0.000)",
+    "val_l5_5pct": "0.930 (+0.000)",
+    "cghd_val_key_metric": "N/A (not local)",
+    "cuda_lat_ms": "204.5",
+    "peak_vram_gib": "1.477",
+    "decision": "PROMOTE",
+    "artifact_path": "reports/ofat/S6/"
+  }
+}

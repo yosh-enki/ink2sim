@@ -506,3 +506,134 @@ def test_bridge_healing_segment_guard_blocks_small_crossover_box():
     assert uf.find(1) != uf.find(2)
 
 
+def test_scale_adaptive_radii_connects_larger_scale_components_and_bridges():
+    """S7: when components are drawn ~2x larger (144px vs 72px reference), fixed 22px snap
+    misses a 32px port-to-wire gap, while scale_adaptive=True scales snap/bridge radii."""
+    m = np.zeros((400, 600), dtype=np.uint8)
+    # Large 144x80 resistor at x=200..344, y=160..240; left wire ends 32px away at x=168.
+    m[198:202, 40:168] = 1
+    m[198:202, 376:520] = 1
+    dets = [
+        RawDetection(
+            ComponentType.RESISTOR,
+            (200.0, 160.0, 344.0, 240.0),
+            0.99,
+            [(200.0, 200.0, 2), (344.0, 200.0, 2)],
+        ),
+    ]
+
+    ir_fixed, _ = WireCcTopologyBuilder(
+        crossing_mode="180deg", snap_radius_px=22.0, scale_adaptive=False
+    ).build((600, 400), _mask_result(m), dets)
+    assert ir_fixed.components[0].pins[0].net_id is None
+    assert ir_fixed.components[0].pins[1].net_id is None
+
+    ir_adapt, _ = WireCcTopologyBuilder(
+        crossing_mode="180deg", snap_radius_px=22.0, scale_adaptive=True
+    ).build((600, 400), _mask_result(m), dets)
+    n0 = ir_adapt.components[0].pins[0].net_id
+    n1 = ir_adapt.components[0].pins[1].net_id
+    assert n0 is not None and n1 is not None and n0 != n1
+
+
+def test_anti_self_short_snapping_prefers_distinct_net_when_reachable_and_keeps_true_short():
+    """S7: when a 2-pin component's pins would both snap to the same net, anti-self-short
+    prefers a distinct reachable net within snap_radius; genuine single-net shorts stay shorted."""
+    # Wire A (top/left net) connects to pin0 (100, 150) and passes outside the box at y=135..138
+    # (12px above pin1 (172, 150)). Wire B (right net) sits 16px right of pin1 (x=188..280).
+    m = np.zeros((300, 320), dtype=np.uint8)
+    m[148:152, 20:96] = 1  # left approach to pin0
+    m[135:152, 86:90] = 1  # connects left wire up to stray top wire A
+    m[135:138, 86:176] = 1  # stray wire A running outside top of box, 12px from pin1
+    m[148:152, 188:280] = 1  # true right wire B (16px from pin1)
+    dets = [
+        RawDetection(
+            ComponentType.RESISTOR,
+            (100.0, 140.0, 172.0, 160.0),
+            0.99,
+            [(100.0, 150.0, 2), (172.0, 150.0, 2)],
+        )
+    ]
+
+    ir_off, _ = WireCcTopologyBuilder(
+        crossing_mode="180deg", snap_radius_px=22.0, scale_adaptive=False
+    ).build((320, 300), _mask_result(m), dets)
+    assert ir_off.components[0].pins[0].net_id == ir_off.components[0].pins[1].net_id
+
+    ir_on, _ = WireCcTopologyBuilder(
+        crossing_mode="180deg", snap_radius_px=22.0, scale_adaptive=True
+    ).build((320, 300), _mask_result(m), dets)
+    assert ir_on.components[0].pins[0].net_id is not None
+    assert ir_on.components[0].pins[1].net_id is not None
+    assert ir_on.components[0].pins[0].net_id != ir_on.components[0].pins[1].net_id
+
+    # Genuine single-net short (no wire B exists): must remain shorted (no silent fabrication).
+    m_true_short = m.copy()
+    m_true_short[148:152, 188:280] = 0
+    ir_short, _ = WireCcTopologyBuilder(
+        crossing_mode="180deg", snap_radius_px=22.0, scale_adaptive=True
+    ).build((320, 300), _mask_result(m_true_short), dets)
+    assert ir_short.components[0].pins[0].net_id is not None
+    assert ir_short.components[0].pins[0].net_id == ir_short.components[0].pins[1].net_id
+
+
+def test_crossover_keypoint_guided_pairing_connects_curved_crossing_without_shorting():
+    """S8: fusing [a0, a1, b0, b1] crossover keypoints pairs a curved wire whose exit angle
+    fails the strict 180deg (-0.7) cosine threshold, while keeping perpendicular nets separate."""
+    import cv2
+
+    m = np.zeros((400, 400), dtype=np.uint8)
+    # Wire 1: straight horizontal from R1 (left) to R2 (right) at y=200.
+    cv2.line(m, (80, 200), (320, 200), 1, thickness=4)
+    # Wire 2: enters from top (200, 80) to (200, 200) and bends diagonally (~53 deg) to (290, 270).
+    cv2.line(m, (200, 80), (200, 200), 1, thickness=4)
+    cv2.line(m, (200, 200), (296, 272), 1, thickness=4)
+
+    dets = [
+        RawDetection(
+            ComponentType.RESISTOR, (40, 185, 82, 215), 0.99, [(40, 200, 2), (82, 200, 2)]
+        ),
+        RawDetection(
+            ComponentType.RESISTOR, (318, 185, 360, 215), 0.99, [(318, 200, 2), (360, 200, 2)]
+        ),
+        RawDetection(
+            ComponentType.RESISTOR, (185, 40, 215, 82), 0.99, [(200, 40, 2), (200, 82, 2)]
+        ),
+        RawDetection(
+            ComponentType.RESISTOR, (295, 260, 335, 290), 0.99, [(296, 272, 2), (335, 272, 2)]
+        ),
+        RawDetection(
+            ComponentType.CROSSOVER,
+            (186.0, 186.0, 214.0, 214.0),
+            0.98,
+            [
+                (185.0, 200.0, 2),  # a0 (left)
+                (215.0, 200.0, 2),  # a1 (right)
+                (200.0, 185.0, 2),  # b0 (top)
+                (215.0, 211.0, 2),  # b1 (bent bottom-right exit)
+            ],
+        ),
+    ]
+
+    # Without crossover keypoints (baseline 180deg): horizontal pairs, bent vertical stays broken.
+    ir_off, _ = WireCcTopologyBuilder(
+        crossing_mode="180deg", use_crossover_keypoints=False
+    ).build((400, 400), _mask_result(m), dets)
+    assert ir_off.components[0].pins[1].net_id == ir_off.components[1].pins[0].net_id
+    assert ir_off.components[2].pins[1].net_id != ir_off.components[3].pins[0].net_id
+
+    # With crossover keypoints (S8): both straight and bent wires pair without shorting each other.
+    ir_on, _ = WireCcTopologyBuilder(
+        crossing_mode="180deg", use_crossover_keypoints=True
+    ).build((400, 400), _mask_result(m), dets)
+    n_h1 = ir_on.components[0].pins[1].net_id
+    n_h2 = ir_on.components[1].pins[0].net_id
+    n_v1 = ir_on.components[2].pins[1].net_id
+    n_v2 = ir_on.components[3].pins[0].net_id
+    assert n_h1 is not None and n_h1 == n_h2
+    assert n_v1 is not None and n_v1 == n_v2
+    assert n_h1 != n_v1
+
+
+
+

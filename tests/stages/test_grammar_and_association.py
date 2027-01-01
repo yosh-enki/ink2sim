@@ -339,3 +339,68 @@ def test_hungarian3_alignment_bonus_and_empty_inputs():
     assert HungarianAssociator().associate(comps[:1], []) == ({0: []}, [])
     junction_only = [RawDetection(type=ComponentType.JUNCTION, bbox=(10, 10, 20, 20))]
     assert HungarianAssociator().associate(junction_only, [sample_text]) == ({}, [sample_text])
+
+
+def test_hungarian3_edge_scale_mode_recovers_short_label_near_large_component():
+    # Large voltage source (100x100, diag=141.4) with short RefDes "V1" (18x16) placed 14px
+    # above its top edge. Centroid distance is ~72px, which fails centroid mode (4.0 * 18 = 72,
+    # make gap 18px -> centroid_dist = 76 > 72), while edge distance is 18px << 1.2 * 141.4.
+    comps = [
+        RawDetection(type=ComponentType.VDC, bbox=(100.0, 100.0, 200.0, 200.0)),
+    ]
+    short_label = TextDetection(raw_text="V1", bbox=(141.0, 66.0, 159.0, 82.0), confidence=0.98)
+    far_label = TextDetection(raw_text="5V", bbox=(500.0, 500.0, 530.0, 520.0), confidence=0.98)
+
+    # Centroid mode (default E0/S1 behavior) rejects short "V1" due to tiny text bbox width.
+    c_matched, c_unres = HungarianAssociator(
+        mode="hungarian3", scale_mode="centroid", scale_alpha=4.0
+    ).associate(comps, [short_label, far_label])
+    assert c_matched[0] == []
+    assert {u.raw_text for u in c_unres} == {"V1", "5V"}
+
+    # Edge mode normalizes edge-to-edge distance by max(comp_diag, text_size), recovering "V1"
+    # while still rejecting genuinely distant labels.
+    e_matched, e_unres = HungarianAssociator(
+        mode="hungarian3", scale_mode="edge", scale_alpha=1.2
+    ).associate(comps, [short_label, far_label])
+    assert [t.raw_text for t in e_matched[0]] == ["V1"]
+    assert [u.raw_text for u in e_unres] == ["5V"]
+
+
+def test_hungarian3_edge_scale_mode_prefers_closer_edge_over_smaller_centroid_and_validates():
+    # Large resistor (120x60: x=100..220, y=100..160) vs small resistor (20x20: x=260..280).
+    # Text "10kΩ" at x=226..246 sits 6px from large edge vs 14px from small edge,
+    # even though its centroid (236, 130) is closer to small center (270, 130; d=34)
+    # than large center (160, 130; d=76).
+    comps = [
+        RawDetection(type=ComponentType.RESISTOR, bbox=(100.0, 100.0, 220.0, 160.0)),
+        RawDetection(type=ComponentType.RESISTOR, bbox=(260.0, 120.0, 280.0, 140.0)),
+    ]
+    texts = [TextDetection(raw_text="10kΩ", bbox=(226.0, 122.0, 246.0, 138.0), confidence=0.95)]
+
+    e_matched, e_unres = HungarianAssociator(
+        mode="hungarian3", scale_mode="edge", scale_alpha=1.6
+    ).associate(comps, texts)
+    assert [t.raw_text for t in e_matched[0]] == ["10kΩ"]
+    assert e_matched[1] == []
+    assert e_unres == []
+
+    # Invalid scale_mode raises ValueError.
+    with pytest.raises(ValueError, match="scale_mode"):
+        HungarianAssociator(scale_mode="invalid")  # type: ignore[arg-type]
+
+
+def test_score_engineering_grammar_distinguishes_valid_repaired_and_invalid():
+    from ink2sim.stages.association.grammar import score_engineering_grammar
+
+    # Strictly valid engineering labels score 1.0.
+    for valid in ("470nF", "10kΩ", "4.7 mH", "5V AC", "10mA AC", "R1", "V1", "R1=10kΩ"):
+        assert score_engineering_grammar(valid) == pytest.approx(1.0)
+
+    # Valid only via conservative OCR repair scores strictly between 0 and 1.
+    repaired_score = score_engineering_grammar("I00nF")
+    assert 0.0 < repaired_score < 1.0
+
+    # Invalid / unparseable labels score 0.0 (never silently accepted).
+    for invalid in ("", "   ", "470FF", "10mm AC", "ImA ACC", "???", "AC", "XYZ"):
+        assert score_engineering_grammar(invalid) == 0.0

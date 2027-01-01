@@ -332,3 +332,25 @@ def parse_engineering_label(
         repaired_from=repaired_from,
         confidence_penalty=confidence_penalty,
     )
+
+
+def score_engineering_grammar(
+    raw_text: str,
+    component_hint: ComponentType | None = None,
+) -> float:
+    """Return a grammar validity score in ``[0.0, 1.0]`` for OCR beam reranking.
+
+    Returns ``1.0`` for strictly valid engineering labels (zero OCR character repairs),
+    ``max(0.0, 1.0 - confidence_penalty)`` for labels valid only via conservative repair,
+    and ``0.0`` for unparseable/empty strings so garbage is never silently coerced.
+    """
+    parsed = parse_engineering_label(raw_text, component_hint=component_hint)
+    has_value = any(
+        val is not None
+        for val in (parsed.value_si, parsed.dc_value_si, parsed.ac_mag_si, parsed.freq_hz)
+    )
+    if parsed.refdes is None and not has_value:
+        return 0.0
+    if parsed.confidence_penalty <= 0.0:
+        return 1.0
+    return max(0.0, 1.0 - parsed.confidence_penalty)

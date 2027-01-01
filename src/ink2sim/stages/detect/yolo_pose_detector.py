@@ -150,6 +150,22 @@ def _apply_component_agnostic_nms(
     return kept
 
 
+def _apply_text_nms(
+    detections: list[RawDetection], iou_threshold: float
+) -> list[RawDetection]:
+    """Suppress duplicate overlapping ``text`` detections via same-class NMS only."""
+    if len(detections) <= 1:
+        return list(detections)
+
+    texts = [d for d in detections if d.type == ComponentType.TEXT]
+    if len(texts) <= 1:
+        return list(detections)
+    others = [d for d in detections if d.type != ComponentType.TEXT]
+    kept = others + _apply_nms_to_subset(texts, iou_threshold)
+    kept.sort(key=lambda d: d.confidence, reverse=True)
+    return kept
+
+
 def _validate_class_id(raw_cls_id: float) -> int:
     if not math.isfinite(raw_cls_id) or abs(raw_cls_id - round(raw_cls_id)) > 1e-4:
         raise ValueError(
@@ -226,6 +242,7 @@ class YoloPoseDetector:
         kpt_threshold: float = 0.3,
         iou_threshold: float = 0.45,
         component_nms_iou: float | None = None,
+        text_nms_iou: float | None = None,
         output_format: OutputFormat = "end2end_pose",
         port_refiner: CropPortHeadRefiner | None = None,
     ) -> None:
@@ -250,6 +267,13 @@ class YoloPoseDetector:
                 "component_nms_iou must be None or a finite number in [0, 1], "
                 f"got {component_nms_iou!r}."
             )
+        if text_nms_iou is not None and (
+            not is_finite_real(text_nms_iou) or not (0.0 <= float(text_nms_iou) <= 1.0)
+        ):
+            raise ValueError(
+                "text_nms_iou must be None or a finite number in [0, 1], "
+                f"got {text_nms_iou!r}."
+            )
         if output_format not in _VALID_OUTPUT_FORMATS:
             raise ValueError(
                 f"output_format must be one of {sorted(_VALID_OUTPUT_FORMATS)}, "
@@ -271,6 +295,9 @@ class YoloPoseDetector:
         self.iou_threshold = float(iou_threshold)
         self.component_nms_iou: float | None = (
             None if component_nms_iou is None else float(component_nms_iou)
+        )
+        self.text_nms_iou: float | None = (
+            None if text_nms_iou is None else float(text_nms_iou)
         )
         self.output_format: OutputFormat = output_format
         self.port_refiner = port_refiner
@@ -416,6 +443,8 @@ class YoloPoseDetector:
 
         if self.component_nms_iou is not None:
             detections = _apply_component_agnostic_nms(detections, self.component_nms_iou)
+        if self.text_nms_iou is not None:
+            detections = _apply_text_nms(detections, self.text_nms_iou)
 
         if self.port_refiner is not None:
             detections = self.port_refiner.refine_detections(image, detections)

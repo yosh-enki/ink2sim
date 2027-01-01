@@ -49,9 +49,14 @@ _NBR_KERNEL = np.array([[1, 1, 1], [1, 0, 1], [1, 1, 1]], dtype=np.uint8)
 _ONES_3X3 = np.ones((3, 3), dtype=np.uint8)
 _ELLIPSE_3X3 = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
 _PORT_PRESERVE_RADIUS = 6
+_REF_COMPONENT_SIZE_PX = 72.0
+_SCALE_RATIO_MIN = 0.5
+_SCALE_RATIO_MAX = 2.5
+_SELF_SHORT_PENALTY_FACTOR = 1.5
 _BOX_INSET_RATIO = 0.10
 _CROSSOVER_COLLAR_PX = 8
 _CROSSOVER_COS_THRESHOLD = -0.7
+_CROSSOVER_KPT_COS_THRESHOLD = -0.25
 _BRIDGE_ENDPOINT_COS_THRESHOLD = 0.85
 _BRIDGE_OPPOSING_TANGENT_COS_THRESHOLD = 0.7
 _BRIDGE_CROSSOVER_EXCLUDE_MARGIN_PX = 5.0
@@ -233,10 +238,31 @@ def _extract_ports_for_detection(
     return visible_ports, per_slot
 
 
+def _compute_component_scale_ratio(component_dets: list[RawDetection]) -> float:
+    """Estimate drawing scale relative to the 72px reference component length."""
+    sizes = [
+        max(abs(det.bbox[2] - det.bbox[0]), abs(det.bbox[3] - det.bbox[1]))
+        for det in component_dets
+        if det.type not in (ComponentType.GND, ComponentType.UNSUPPORTED_SYMBOL)
+    ]
+    if not sizes:
+        sizes = [
+            max(abs(det.bbox[2] - det.bbox[0]), abs(det.bbox[3] - det.bbox[1]))
+            for det in component_dets
+        ]
+    positive = [s for s in sizes if math.isfinite(s) and s > 0.0]
+    if not positive:
+        return 1.0
+    ratio = float(np.median(positive)) / _REF_COMPONENT_SIZE_PX
+    return float(np.clip(ratio, _SCALE_RATIO_MIN, _SCALE_RATIO_MAX))
+
+
 def _suppress_occlusions(
     binary_mask: np.ndarray,
     component_dets: list[RawDetection],
     text_dets: list[RawDetection],
+    *,
+    port_preserve_radius: int = _PORT_PRESERVE_RADIUS,
 ) -> np.ndarray:
     """Apply Occlusion-First masking: component interiors (port-preserved) + full text boxes."""
     height, width = binary_mask.shape
@@ -272,7 +298,7 @@ def _suppress_occlusions(
         for px, py in visible_ports:
             cx, cy = int(round(px)), int(round(py))
             if 0 <= cx < width and 0 <= cy < height:
-                cv2.circle(preserve_mask, (cx, cy), _PORT_PRESERVE_RADIUS, 1, thickness=-1)
+                cv2.circle(preserve_mask, (cx, cy), port_preserve_radius, 1, thickness=-1)
     suppressed |= binary_mask & (preserve_mask > 0)
 
     # 3. Zero out all OCR text boxes completely (no inset, never restore text strokes).
@@ -510,6 +536,63 @@ def _pair_opposite_branches(
         used.add(i)
         used.add(j)
         pairs.append((branches[i], branches[j]))
+    return pairs
+
+
+def _pair_branches_with_keypoints(
+    branches: list[_BranchExit],
+    keypoints: list[tuple[float, float, int]],
+    box: BBox,
+) -> list[tuple[_BranchExit, _BranchExit]]:
+    """Fuse ``[a0, a1, b0, b1]`` crossover keypoints with collar exit vectors."""
+    if len(branches) < 2 or len(keypoints) < 4:
+        return _pair_opposite_branches(branches)
+
+    bw = abs(box[2] - box[0])
+    bh = abs(box[3] - box[1])
+    max_match_dist = max(bw, bh) * 0.75 + 14.0
+
+    used: set[int] = set()
+    pairs: list[tuple[_BranchExit, _BranchExit]] = []
+
+    for kp_a, kp_b in ((keypoints[0], keypoints[1]), (keypoints[2], keypoints[3])):
+        if kp_a[2] <= 0 or kp_b[2] <= 0:
+            continue
+        best_i: int | None = None
+        best_di = max_match_dist
+        for idx, br in enumerate(branches):
+            if idx in used:
+                continue
+            d = math.hypot(br.inner_anchor[0] - kp_a[0], br.inner_anchor[1] - kp_a[1])
+            if d <= best_di:
+                best_di = d
+                best_i = idx
+        if best_i is None:
+            continue
+
+        best_j: int | None = None
+        best_dj = max_match_dist
+        for idx, br in enumerate(branches):
+            if idx in used or idx == best_i:
+                continue
+            d = math.hypot(br.inner_anchor[0] - kp_b[0], br.inner_anchor[1] - kp_b[1])
+            if d <= best_dj:
+                best_dj = d
+                best_j = idx
+        if best_j is None:
+            continue
+
+        ux_i, uy_i = branches[best_i].unit_dir
+        ux_j, uy_j = branches[best_j].unit_dir
+        dot = ux_i * ux_j + uy_i * uy_j
+        if dot < _CROSSOVER_KPT_COS_THRESHOLD:
+            used.add(best_i)
+            used.add(best_j)
+            pairs.append((branches[best_i], branches[best_j]))
+
+    remaining = [br for idx, br in enumerate(branches) if idx not in used]
+    if len(remaining) >= 2:
+        pairs.extend(_pair_opposite_branches(remaining))
     return pairs
 
 
@@ -829,6 +912,103 @@ def _render_xray_maps(
     }
 
 
+def _best_roots_within_radius(
+    coord: tuple[float, float],
+    wire_yx: np.ndarray,
+    wire_tree: cKDTree,
+    cc_labels: np.ndarray,
+    uf: _UnionFind,
+    snap_radius_px: float,
+) -> dict[int, tuple[float, int, tuple[int, int]]]:
+    """Return ``{uf_root: (min_dist, cc_id, (wx, wy))}`` for all wire nets within radius."""
+    px, py = coord
+    idxs = wire_tree.query_ball_point([py, px], r=snap_radius_px)
+    by_root: dict[int, tuple[float, int, tuple[int, int]]] = {}
+    for raw_idx in idxs:
+        wy, wx = int(wire_yx[int(raw_idx), 0]), int(wire_yx[int(raw_idx), 1])
+        cc_id = int(cc_labels[wy, wx])
+        if cc_id <= 0:
+            continue
+        root = uf.find(cc_id)
+        dist = math.hypot(float(wx) - px, float(wy) - py)
+        prev = by_root.get(root)
+        if prev is None or dist < prev[0]:
+            by_root[root] = (dist, cc_id, (wx, wy))
+    return by_root
+
+
+def _resolve_anti_self_short_snaps(
+    *,
+    pin_refs: list[_PinRef],
+    wire_yx: np.ndarray,
+    wire_tree: cKDTree,
+    cc_labels: np.ndarray,
+    uf: _UnionFind,
+    snap_radius_px: float,
+) -> list[_PinRef]:
+    """Penalize self-shorted 2-pin snaps when a distinct reachable net exists within radius."""
+    by_comp: dict[int, list[int]] = defaultdict(list)
+    for ref_idx, pref in enumerate(pin_refs):
+        by_comp[pref.comp_idx].append(ref_idx)
+
+    updated = list(pin_refs)
+    penalty = snap_radius_px * _SELF_SHORT_PENALTY_FACTOR
+
+    for ref_indices in by_comp.values():
+        if len(ref_indices) != 2:
+            continue
+        i0, i1 = ref_indices[0], ref_indices[1]
+        p0, p1 = updated[i0], updated[i1]
+        if (
+            p0.coord is None
+            or p1.coord is None
+            or p0.snapped_cc_id is None
+            or p1.snapped_cc_id is None
+        ):
+            continue
+        if uf.find(p0.snapped_cc_id) != uf.find(p1.snapped_cc_id):
+            continue
+
+        roots0 = _best_roots_within_radius(
+            p0.coord, wire_yx, wire_tree, cc_labels, uf, snap_radius_px
+        )
+        roots1 = _best_roots_within_radius(
+            p1.coord, wire_yx, wire_tree, cc_labels, uf, snap_radius_px
+        )
+        if not roots0 or not roots1:
+            continue
+
+        best_cost = math.inf
+        best_pair: tuple[
+            tuple[float, int, tuple[int, int]], tuple[float, int, tuple[int, int]]
+        ] | None = None
+        for r0, info0 in roots0.items():
+            for r1, info1 in roots1.items():
+                cost = info0[0] + info1[0] + (penalty if r0 == r1 else 0.0)
+                if cost < best_cost:
+                    best_cost = cost
+                    best_pair = (info0, info1)
+        if best_pair is None:
+            continue
+        (_, cc0, xy0), (_, cc1, xy1) = best_pair
+        updated[i0] = _PinRef(
+            comp_idx=p0.comp_idx,
+            pin_idx=p0.pin_idx,
+            coord=p0.coord,
+            snapped_cc_id=cc0,
+            snapped_xy=xy0,
+        )
+        updated[i1] = _PinRef(
+            comp_idx=p1.comp_idx,
+            pin_idx=p1.pin_idx,
+            coord=p1.coord,
+            snapped_cc_id=cc1,
+            snapped_xy=xy1,
+        )
+
+    return updated
+
+
 class WireCcTopologyBuilder:
     """Builds a structural ``CircuitIR`` from a binary wire mask and raw detections."""
 
@@ -837,6 +1017,8 @@ class WireCcTopologyBuilder:
         crossing_mode: CrossingMode = "180deg",
         snap_radius_px: float = 22.0,
         bridge_radius_px: float = 28.0,
+        scale_adaptive: bool = False,
+        use_crossover_keypoints: bool = False,
     ) -> None:
         if crossing_mode not in _VALID_CROSSING_MODES:
             raise ValueError(
@@ -851,9 +1033,17 @@ class WireCcTopologyBuilder:
             raise ValueError(
                 f"bridge_radius_px must be a finite number >= 0, got {bridge_radius_px!r}."
             )
+        if not isinstance(scale_adaptive, bool):
+            raise ValueError(f"scale_adaptive must be a bool, got {scale_adaptive!r}.")
+        if not isinstance(use_crossover_keypoints, bool):
+            raise ValueError(
+                f"use_crossover_keypoints must be a bool, got {use_crossover_keypoints!r}."
+            )
         self.crossing_mode: CrossingMode = crossing_mode
         self.snap_radius_px = float(snap_radius_px)
         self.bridge_radius_px = float(bridge_radius_px)
+        self.scale_adaptive = scale_adaptive
+        self.use_crossover_keypoints = use_crossover_keypoints
 
     def build(
         self,
@@ -890,6 +1080,7 @@ class WireCcTopologyBuilder:
         text_dets: list[RawDetection] = []
         junction_boxes: list[BBox] = []
         explicit_crossover_boxes: list[BBox] = []
+        explicit_crossover_kpts: list[list[tuple[float, float, int]]] = []
         for det in detections:
             if det.type == ComponentType.TEXT:
                 text_dets.append(det)
@@ -897,11 +1088,28 @@ class WireCcTopologyBuilder:
                 junction_boxes.append(det.bbox)
             elif det.type == ComponentType.CROSSOVER:
                 explicit_crossover_boxes.append(det.bbox)
+                explicit_crossover_kpts.append(list(det.keypoints))
             else:
                 component_dets.append(det)
 
+        scale_ratio = (
+            _compute_component_scale_ratio(component_dets) if self.scale_adaptive else 1.0
+        )
+        eff_preserve_r = (
+            max(3, int(round(_PORT_PRESERVE_RADIUS * scale_ratio)))
+            if self.scale_adaptive
+            else _PORT_PRESERVE_RADIUS
+        )
+        eff_snap_r = self.snap_radius_px * scale_ratio
+        eff_bridge_r = self.bridge_radius_px * scale_ratio
+
         # 1. Occlusion-First suppression (components incl. unsupported_symbol + all text boxes).
-        suppressed = _suppress_occlusions(binary_mask, component_dets, text_dets)
+        suppressed = _suppress_occlusions(
+            binary_mask,
+            component_dets,
+            text_dets,
+            port_preserve_radius=eff_preserve_r,
+        )
 
         # 2. Unmarked degree->=4 skeleton branch cluster detection (Review Focus #5).
         # Skipped in "off" mode so ablation never emits misleading crossover warnings or overlays.
@@ -912,6 +1120,9 @@ class WireCcTopologyBuilder:
         else:
             implicit_crossover_boxes, diagnostics = [], []
         all_crossover_boxes = explicit_crossover_boxes + implicit_crossover_boxes
+        all_crossover_kpts: list[list[tuple[float, float, int]]] = explicit_crossover_kpts + [
+            [] for _ in implicit_crossover_boxes
+        ]
 
         # 3. Crossover clearing & CCL resolution ("180deg", "twopass", or "off").
         cc_mask = suppressed.copy()
@@ -927,9 +1138,12 @@ class WireCcTopologyBuilder:
 
         if self.crossing_mode in ("180deg", "twopass") and all_crossover_boxes:
             per_box_pairs: list[list[tuple[_BranchExit, _BranchExit]]] = []
-            for box in all_crossover_boxes:
+            for box, kpts in zip(all_crossover_boxes, all_crossover_kpts, strict=True):
                 branches = _extract_crossing_branches(cc_mask, cc_labels, box)
-                pairs = _pair_opposite_branches(branches)
+                if self.use_crossover_keypoints and len(kpts) >= 4:
+                    pairs = _pair_branches_with_keypoints(branches, kpts, box)
+                else:
+                    pairs = _pair_opposite_branches(branches)
                 per_box_pairs.append(pairs)
                 for a, b in pairs:
                     crossover_links.append((a.inner_anchor, b.inner_anchor))
@@ -952,7 +1166,7 @@ class WireCcTopologyBuilder:
             component_boxes=component_boxes,
             crossover_boxes=all_crossover_boxes,
             skip_crossover_filter=(self.crossing_mode == "off"),
-            bridge_radius_px=self.bridge_radius_px,
+            bridge_radius_px=eff_bridge_r,
             uf=uf,
         )
 
@@ -995,7 +1209,7 @@ class WireCcTopologyBuilder:
 
         wire_yx = np.argwhere(cc_mask)
         pin_refs: list[_PinRef] = []
-        if len(wire_yx) > 0 and self.snap_radius_px >= 0.0:
+        if len(wire_yx) > 0 and eff_snap_r >= 0.0:
             wire_tree = cKDTree(wire_yx.astype(np.float64))
             for pref in raw_pin_refs:
                 if pref.coord is None:
@@ -1003,7 +1217,7 @@ class WireCcTopologyBuilder:
                     continue
                 px, py = pref.coord
                 dist, idx = wire_tree.query([py, px])
-                if float(dist) <= self.snap_radius_px:
+                if float(dist) <= eff_snap_r:
                     wy, wx = int(wire_yx[int(idx), 0]), int(wire_yx[int(idx), 1])
                     cc_id = int(cc_labels[wy, wx])
                     pin_refs.append(
@@ -1017,6 +1231,16 @@ class WireCcTopologyBuilder:
                     )
                 else:
                     pin_refs.append(pref)
+
+            if self.scale_adaptive and eff_snap_r > 0.0:
+                pin_refs = _resolve_anti_self_short_snaps(
+                    pin_refs=pin_refs,
+                    wire_yx=wire_yx,
+                    wire_tree=wire_tree,
+                    cc_labels=cc_labels,
+                    uf=uf,
+                    snap_radius_px=eff_snap_r,
+                )
         else:
             pin_refs = raw_pin_refs
 

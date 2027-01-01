@@ -516,14 +516,24 @@ def test_pipeline_config_loads_extended_fields():
     assert ip_cfg.device == "auto"
     assert ip_cfg.det_conf_threshold == 0.25
     assert ip_cfg.det_component_nms_iou == pytest.approx(0.55)
-    assert ip_cfg.wire_threshold == 0.5
+    assert ip_cfg.det_text_nms_iou == pytest.approx(0.65)
+    assert ip_cfg.wire_threshold == pytest.approx(0.55)
+    assert ip_cfg.wire_low_threshold == pytest.approx(0.25)
+    assert ip_cfg.ocr_decode_mode == "grammar_beam"
+    assert ip_cfg.ocr_beam_width == 5
+    assert ip_cfg.ocr_grammar_bonus == pytest.approx(2.0)
 
     dl_cfg = PipelineConfig.from_yaml(_CONFIGS_DIR / "dl_hybrid.yaml")
     assert dl_cfg.models_dir is None
     assert dl_cfg.device == "auto"
     assert dl_cfg.det_conf_threshold == 0.25
     assert dl_cfg.det_component_nms_iou == pytest.approx(0.55)
-    assert dl_cfg.wire_threshold == 0.5
+    assert dl_cfg.det_text_nms_iou == pytest.approx(0.65)
+    assert dl_cfg.wire_threshold == pytest.approx(0.55)
+    assert dl_cfg.wire_low_threshold == pytest.approx(0.25)
+    assert dl_cfg.ocr_decode_mode == "grammar_beam"
+    assert dl_cfg.ocr_beam_width == 5
+    assert dl_cfg.ocr_grammar_bonus == pytest.approx(2.0)
 
 
 def test_orchestrator_passes_det_component_nms_iou_to_detector(tmp_path: Path) -> None:
@@ -537,3 +547,109 @@ def test_orchestrator_passes_det_component_nms_iou_to_detector(tmp_path: Path) -
     orch = PipelineOrchestrator.from_models_dir(bundle_dir, config=cfg)
     assert isinstance(orch.detector, YoloPoseDetector)
     assert orch.detector.component_nms_iou == pytest.approx(0.55)
+
+
+def test_orchestrator_wires_assoc_scale_mode_and_alpha(tmp_path: Path) -> None:
+    from ink2sim.stages.association.hungarian_associator import HungarianAssociator
+
+    bundle_dir = _write_test_bundle(tmp_path / "bundle_assoc")
+    cfg = PipelineConfig(
+        mode="dl_hybrid",
+        wire_mode="unet",
+        device="cpu",
+        assoc_scale_mode="edge",
+        assoc_scale_alpha=1.6,
+    )
+    orch = PipelineOrchestrator.from_models_dir(bundle_dir, config=cfg)
+    assert isinstance(orch.associator, HungarianAssociator)
+    assert orch.associator.scale_mode == "edge"
+    assert orch.associator.scale_alpha == pytest.approx(1.6)
+
+    cloned = orch.with_overrides(assoc_mode="nearest")
+    assert isinstance(cloned.associator, HungarianAssociator)
+    assert cloned.associator.mode == "nearest"
+    assert cloned.associator.scale_mode == "edge"
+    assert cloned.associator.scale_alpha == pytest.approx(1.6)
+
+
+def test_orchestrator_wires_ocr_grammar_beam_config(tmp_path: Path) -> None:
+    bundle_dir = _write_test_bundle(tmp_path / "bundle_ocr_beam")
+    cfg = PipelineConfig(
+        mode="dl_hybrid",
+        wire_mode="unet",
+        device="cpu",
+        ocr_decode_mode="grammar_beam",
+        ocr_beam_width=5,
+        ocr_grammar_bonus=2.0,
+    )
+    orch = PipelineOrchestrator.from_models_dir(bundle_dir, config=cfg)
+    assert isinstance(orch.ocr, ParseqOcrAdapter)
+    assert orch.ocr.decode_mode == "grammar_beam"
+    assert orch.ocr.beam_width == 5
+    assert orch.ocr.grammar_bonus == pytest.approx(2.0)
+
+
+def test_orchestrator_passes_det_text_nms_iou_to_detector(tmp_path: Path) -> None:
+    bundle_dir = _write_test_bundle(tmp_path / "bundle_text_nms")
+    cfg = PipelineConfig(
+        mode="dl_hybrid",
+        wire_mode="unet",
+        device="cpu",
+        det_text_nms_iou=0.50,
+    )
+    orch = PipelineOrchestrator.from_models_dir(bundle_dir, config=cfg)
+    assert isinstance(orch.detector, YoloPoseDetector)
+    assert orch.detector.text_nms_iou == pytest.approx(0.50)
+
+
+def test_orchestrator_passes_wire_low_threshold_to_unet_segmenter(tmp_path: Path) -> None:
+    bundle_dir = _write_test_bundle(tmp_path / "bundle_hyst")
+    cfg = PipelineConfig(
+        mode="dl_hybrid",
+        wire_mode="unet",
+        device="cpu",
+        wire_threshold=0.55,
+        wire_low_threshold=0.20,
+    )
+    orch = PipelineOrchestrator.from_models_dir(bundle_dir, config=cfg)
+    assert isinstance(orch.wire_segmenter, UnetWireSegmenter)
+    assert orch.wire_segmenter.threshold == pytest.approx(0.55)
+    assert orch.wire_segmenter.low_threshold == pytest.approx(0.20)
+
+
+def test_orchestrator_wires_topology_scale_adaptive(tmp_path: Path) -> None:
+    from ink2sim.stages.topology.wire_cc_builder import WireCcTopologyBuilder
+
+    bundle_dir = _write_test_bundle(tmp_path / "bundle_s7")
+    cfg = PipelineConfig(
+        mode="dl_hybrid",
+        wire_mode="unet",
+        device="cpu",
+        topology_scale_adaptive=True,
+    )
+    orch = PipelineOrchestrator.from_models_dir(bundle_dir, config=cfg)
+    assert isinstance(orch.topology_builder, WireCcTopologyBuilder)
+    assert orch.topology_builder.scale_adaptive is True
+
+    cloned = orch.with_overrides(crossing_mode="twopass")
+    assert isinstance(cloned.topology_builder, WireCcTopologyBuilder)
+    assert cloned.topology_builder.scale_adaptive is True
+
+
+def test_orchestrator_wires_topology_crossover_keypoints(tmp_path: Path) -> None:
+    from ink2sim.stages.topology.wire_cc_builder import WireCcTopologyBuilder
+
+    bundle_dir = _write_test_bundle(tmp_path / "bundle_s8")
+    cfg = PipelineConfig(
+        mode="dl_hybrid",
+        wire_mode="unet",
+        device="cpu",
+        topology_crossover_keypoints=True,
+    )
+    orch = PipelineOrchestrator.from_models_dir(bundle_dir, config=cfg)
+    assert isinstance(orch.topology_builder, WireCcTopologyBuilder)
+    assert orch.topology_builder.use_crossover_keypoints is True
+
+    cloned = orch.with_overrides(crossing_mode="twopass")
+    assert isinstance(cloned.topology_builder, WireCcTopologyBuilder)
+    assert cloned.topology_builder.use_crossover_keypoints is True

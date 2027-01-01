@@ -9,4 +9,9 @@ models_dir: null
 device: auto
 det_conf_threshold: 0.25
 det_component_nms_iou: 0.55
-wire_threshold: 0.5
+det_text_nms_iou: 0.65
+wire_threshold: 0.55
+wire_low_threshold: 0.25
+ocr_decode_mode: grammar_beam
+ocr_beam_width: 5
+ocr_grammar_bonus: 2.0

@@ -139,9 +139,17 @@ class PipelineOrchestrator:
             preprocessor=ImageNormalizer(long_side=cfg.long_side),
             detector=detector,
             wire_segmenter=ClassicalIpWireExtractor(),
-            topology_builder=WireCcTopologyBuilder(crossing_mode=cfg.crossing_mode),
+            topology_builder=WireCcTopologyBuilder(
+                crossing_mode=cfg.crossing_mode,
+                scale_adaptive=cfg.topology_scale_adaptive,
+                use_crossover_keypoints=cfg.topology_crossover_keypoints,
+            ),
             ocr=ocr,
-            associator=HungarianAssociator(mode=cfg.assoc_mode),
+            associator=HungarianAssociator(
+                mode=cfg.assoc_mode,
+                scale_alpha=cfg.assoc_scale_alpha,
+                scale_mode=cfg.assoc_scale_mode,
+            ),
             refiner=NoOpRefiner(),
             erc_validator=erc_validator,
             simulator=NgspiceRunner(timeout_s=cfg.ngspice_timeout_s, erc_validator=erc_validator),
@@ -194,6 +202,7 @@ class PipelineOrchestrator:
             imgsz=det_meta.get("imgsz", 1024),
             conf_threshold=cfg.det_conf_threshold,
             component_nms_iou=cfg.det_component_nms_iou,
+            text_nms_iou=cfg.det_text_nms_iou,
             output_format=det_meta.get("output_format", "end2end_pose"),
             port_refiner=port_refiner,
         )
@@ -204,6 +213,7 @@ class PipelineOrchestrator:
             device=cfg.device,
             tile_size=wire_meta.get("tile_size", 256),
             threshold=cfg.wire_threshold,
+            low_threshold=cfg.wire_low_threshold,
             output_is_logits=wire_meta.get("output_is_logits", True),
         )
         ip_seg = ClassicalIpWireExtractor()
@@ -219,6 +229,9 @@ class PipelineOrchestrator:
             charset=manifest.charset,
             img_height=ocr_meta.get("img_height", 32),
             img_width=ocr_meta.get("img_width", 128),
+            decode_mode=cfg.ocr_decode_mode,
+            beam_width=cfg.ocr_beam_width,
+            grammar_bonus=cfg.ocr_grammar_bonus,
         )
 
         provider_lists = [
@@ -239,9 +252,17 @@ class PipelineOrchestrator:
             preprocessor=ImageNormalizer(long_side=cfg.long_side),
             detector=detector,
             wire_segmenter=alt_wire_segmenters[cfg.wire_mode],
-            topology_builder=WireCcTopologyBuilder(crossing_mode=cfg.crossing_mode),
+            topology_builder=WireCcTopologyBuilder(
+                crossing_mode=cfg.crossing_mode,
+                scale_adaptive=cfg.topology_scale_adaptive,
+                use_crossover_keypoints=cfg.topology_crossover_keypoints,
+            ),
             ocr=ocr,
-            associator=HungarianAssociator(mode=cfg.assoc_mode),
+            associator=HungarianAssociator(
+                mode=cfg.assoc_mode,
+                scale_alpha=cfg.assoc_scale_alpha,
+                scale_mode=cfg.assoc_scale_mode,
+            ),
             refiner=NoOpRefiner(),
             erc_validator=erc_validator,
             simulator=NgspiceRunner(timeout_s=cfg.ngspice_timeout_s, erc_validator=erc_validator),
@@ -284,6 +305,8 @@ class PipelineOrchestrator:
                 crossing_mode=crossing_mode,
                 snap_radius_px=self.topology_builder.snap_radius_px,
                 bridge_radius_px=self.topology_builder.bridge_radius_px,
+                scale_adaptive=self.topology_builder.scale_adaptive,
+                use_crossover_keypoints=self.topology_builder.use_crossover_keypoints,
             )
             updates["crossing_mode"] = crossing_mode
         if assoc_mode is not None and assoc_mode != self.config.assoc_mode:
@@ -295,6 +318,7 @@ class PipelineOrchestrator:
             associator = HungarianAssociator(
                 mode=assoc_mode,
                 scale_alpha=self.associator.scale_alpha,
+                scale_mode=self.associator.scale_mode,
             )
             updates["assoc_mode"] = assoc_mode
 

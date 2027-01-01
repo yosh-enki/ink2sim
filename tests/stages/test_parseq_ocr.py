@@ -427,3 +427,116 @@ def test_parseq_ocr_adapter_real_onnx_session_end_to_end(tmp_path: Path) -> None
     assert result.texts[0].confidence == pytest.approx(
         _expected_softmax_prob(7.0, 0.0, vocab_size), rel=1e-6
     )
+
+
+def test_grammar_beam_recovers_valid_runner_up_without_hallucinating() -> None:
+    from ink2sim.stages.ocr import decode_parseq_logits_grammar_beam
+
+    charset = ENGINEERING_CHARSET
+    vocab_size = 1 + len(charset) + 2
+    char_to_id = {ch: idx + 1 for idx, ch in enumerate(charset)}
+
+    # Case 1: Reproduces real val failure ('470FF' greedy vs '470nF' runner-up at t=3).
+    # t=3 has 'F' slightly ahead of 'n' (logit 5.0 vs 4.8), t=4 has 'F' strong, t=5 has <eos>.
+    s_recover = np.full((8, vocab_size), -4.0, dtype=np.float32)
+    s_recover[0, char_to_id["4"]] = 8.0
+    s_recover[1, char_to_id["7"]] = 8.0
+    s_recover[2, char_to_id["0"]] = 8.0
+    s_recover[3, char_to_id["F"]] = 5.0
+    s_recover[3, char_to_id["n"]] = 4.8
+    s_recover[4, char_to_id["F"]] = 8.0
+    s_recover[5, 0] = 8.0
+    s_recover[6:, 0] = 8.0
+
+    # Case 2: Already-valid greedy string ('220F' vs '220nF') must NOT be overridden.
+    s_valid = np.full((8, vocab_size), -4.0, dtype=np.float32)
+    s_valid[0, char_to_id["2"]] = 8.0
+    s_valid[1, char_to_id["2"]] = 8.0
+    s_valid[2, char_to_id["0"]] = 8.0
+    s_valid[3, char_to_id["F"]] = 5.0
+    s_valid[3, char_to_id["n"]] = 4.5
+    s_valid[4, 0] = 8.0
+    s_valid[4, char_to_id["F"]] = 4.0
+    s_valid[5:, 0] = 8.0
+
+    # Case 3: High-confidence garbage ('XYZ') with no plausible valid runner-up must stay
+    # refused ('XYZ'), NEVER hallucinated into a low-probability valid string.
+    s_garbage = _encode_logits(
+        "XYZ",
+        charset,
+        seq_len=8,
+        vocab_size=vocab_size,
+        high_logit=10.0,
+        low_logit=-2.0,
+    )
+
+    # Case 4: Blank crop (immediate <eos>) must stay ("", 0.0).
+    s_blank = _encode_logits(
+        "",
+        charset,
+        seq_len=8,
+        vocab_size=vocab_size,
+        high_logit=10.0,
+        low_logit=-2.0,
+    )
+
+    batch = np.stack([s_recover, s_valid, s_garbage, s_blank], axis=0)
+    greedy = decode_parseq_logits(batch, charset, eos_id=0)
+    assert [t for t, _ in greedy] == ["470FF", "220F", "XYZ", ""]
+
+    beam = decode_parseq_logits_grammar_beam(
+        batch, charset, eos_id=0, beam_width=5, grammar_bonus=2.0
+    )
+    assert beam[0][0] == "470nF"
+    assert 0.0 < beam[0][1] < 1.0
+    assert beam[1][0] == "220F"
+    assert beam[2][0] == "XYZ"
+    assert beam[3] == ("", 0.0)
+
+
+def test_parseq_ocr_adapter_grammar_beam_mode_and_validation() -> None:
+    charset = ENGINEERING_CHARSET
+    vocab_size = 1 + len(charset) + 2
+    char_to_id = {ch: idx + 1 for idx, ch in enumerate(charset)}
+
+    ambiguous = np.full((8, vocab_size), -4.0, dtype=np.float32)
+    ambiguous[0, char_to_id["4"]] = 8.0
+    ambiguous[1, char_to_id["7"]] = 8.0
+    ambiguous[2, char_to_id["0"]] = 8.0
+    ambiguous[3, char_to_id["F"]] = 5.0
+    ambiguous[3, char_to_id["n"]] = 4.8
+    ambiguous[4, char_to_id["F"]] = 8.0
+    ambiguous[5:, 0] = 8.0
+
+    class _FixedLogitSession:
+        def get_inputs(self) -> list[_DummyInputMeta]:
+            return [_DummyInputMeta("input")]
+
+        def get_providers(self) -> list[str]:
+            return ["CPUExecutionProvider"]
+
+        def run(self, output_names: Any, feed_dict: dict[str, np.ndarray]) -> list[np.ndarray]:
+            n = feed_dict["input"].shape[0]
+            return [np.repeat(ambiguous[None, :, :], n, axis=0)]
+
+    rgb = np.full((100, 160, 3), 240, dtype=np.uint8)
+    cv2.rectangle(rgb, (20, 20), (100, 50), (10, 10, 10), thickness=-1)
+    det = RawDetection(type=ComponentType.TEXT, bbox=(20.0, 20.0, 100.0, 50.0))
+
+    greedy_adapter = ParseqOcrAdapter(session=_FixedLogitSession(), decode_mode="greedy")
+    assert greedy_adapter.recognize(_make_normalized_image(rgb), [det]).texts[0].raw_text == "470FF"
+
+    beam_adapter = ParseqOcrAdapter(
+        session=_FixedLogitSession(),
+        decode_mode="grammar_beam",
+        beam_width=5,
+        grammar_bonus=2.0,
+    )
+    assert beam_adapter.recognize(_make_normalized_image(rgb), [det]).texts[0].raw_text == "470nF"
+
+    with pytest.raises(ValueError, match="decode_mode"):
+        ParseqOcrAdapter(session=_FixedLogitSession(), decode_mode="invalid")  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="beam_width"):
+        ParseqOcrAdapter(session=_FixedLogitSession(), beam_width=0)
+    with pytest.raises(ValueError, match="grammar_bonus"):
+        ParseqOcrAdapter(session=_FixedLogitSession(), grammar_bonus=-1.0)

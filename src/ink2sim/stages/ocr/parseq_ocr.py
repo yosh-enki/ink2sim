@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 from collections.abc import Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import cv2
 import numpy as np
@@ -14,6 +14,9 @@ from ink2sim.domain.ir import TextDetection
 from ink2sim.ports.stages import NormalizedImage, OcrResult, RawDetection
 from ink2sim.runtime.manifest import ENGINEERING_CHARSET
 from ink2sim.runtime.onnx_session import DevicePreference, create_onnx_session
+from ink2sim.stages.association.grammar import score_engineering_grammar
+
+OcrDecodeMode = Literal["greedy", "grammar_beam"]
 
 
 def _is_valid_int(value: object) -> bool:
@@ -105,6 +108,147 @@ def decode_parseq_logits(
     return decoded
 
 
+def decode_parseq_logits_grammar_beam(
+    logits: np.ndarray,
+    charset: Sequence[str],
+    eos_id: int = 0,
+    *,
+    beam_width: int = 5,
+    grammar_bonus: float = 2.0,
+) -> list[tuple[str, float]]:
+    """Decode ``[B, T, V]`` PARSeq logits via top-K beam search + engineering grammar reranking.
+
+    Expands only high-probability token paths directly from the model's log-softmax matrix
+    and scores completed top-``beam_width`` candidates by
+    ``seq_log_prob + grammar_bonus * score_engineering_grammar(text)``.
+    Because already-valid greedy strings share the maximum grammar score (``1.0``),
+    they are never overridden by lower-probability paths; and because ``grammar_bonus``
+    is finite, high-confidence unparseable garbage stays refused rather than hallucinated.
+    """
+    arr = np.asarray(logits, dtype=np.float64)
+    if arr.ndim != 3:
+        raise ValueError(f"Expected 3D logits with shape [B, T, V], got shape {arr.shape}.")
+
+    batch_size, seq_len, vocab_size = arr.shape
+    charset_tuple = tuple(charset)
+    charset_len = len(charset_tuple)
+
+    if vocab_size < 1 + charset_len:
+        raise ValueError(
+            f"Logits vocab size {vocab_size} is smaller than required minimum "
+            f"{1 + charset_len} (1 + len(charset))."
+        )
+    if not _is_valid_int(eos_id) or not (0 <= int(eos_id) < vocab_size):
+        raise ValueError(
+            f"eos_id must be an integer in [0, {vocab_size - 1}], got {eos_id!r}."
+        )
+    if not _is_valid_int(beam_width) or int(beam_width) <= 0:
+        raise ValueError(f"beam_width must be a positive integer, got {beam_width!r}.")
+    if not _is_finite_real(grammar_bonus) or float(grammar_bonus) < 0.0:
+        raise ValueError(
+            f"grammar_bonus must be a finite non-negative number, got {grammar_bonus!r}."
+        )
+
+    eos_idx = int(eos_id)
+    width = int(beam_width)
+    bonus = float(grammar_bonus)
+
+    if batch_size == 0:
+        return []
+    if seq_len == 0:
+        return [("", 0.0)] * batch_size
+    if width == 1 or bonus == 0.0:
+        return decode_parseq_logits(arr, charset_tuple, eos_id=eos_idx)
+
+    row_max = np.max(arr, axis=-1, keepdims=True)
+    shifted = arr - row_max
+    log_denom = np.log(np.sum(np.exp(shifted), axis=-1, keepdims=True))
+    log_probs = shifted - log_denom
+    probs = np.exp(log_probs)
+
+    top_k = min(width, vocab_size)
+    decoded: list[tuple[str, float]] = []
+
+    for b in range(batch_size):
+        # Active hypotheses: (cum_log_prob, text, prob_sum, char_count)
+        active: list[tuple[float, str, float, int]] = [(0.0, "", 0.0, 0)]
+        completed_by_text: dict[str, tuple[float, float]] = {}
+
+        def _record_completed(
+            cum_lp: float,
+            text: str,
+            prob_sum: float,
+            char_count: int,
+            store: dict[str, tuple[float, float]] = completed_by_text,
+        ) -> None:
+            mean_p = (prob_sum / char_count) if char_count > 0 else 0.0
+            prev = store.get(text)
+            if prev is None or cum_lp > prev[0]:
+                store[text] = (cum_lp, mean_p)
+
+        for t in range(seq_len):
+            if not active:
+                break
+            if len(completed_by_text) >= width:
+                kth_lp = sorted(
+                    (val[0] for val in completed_by_text.values()), reverse=True
+                )[width - 1]
+                if active[0][0] <= kth_lp:
+                    break
+
+            step_lp = log_probs[b, t]
+            step_p = probs[b, t]
+            top_ids = np.argpartition(-step_lp, top_k - 1)[:top_k]
+            top_ids = top_ids[np.argsort(-step_lp[top_ids], kind="stable")]
+
+            next_by_text: dict[str, tuple[float, str, float, int]] = {}
+            for cum_lp, text, prob_sum, char_count in active:
+                for raw_tok in top_ids:
+                    tok = int(raw_tok)
+                    new_lp = cum_lp + float(step_lp[tok])
+                    if tok == eos_idx:
+                        _record_completed(new_lp, text, prob_sum, char_count)
+                    elif 1 <= tok <= charset_len:
+                        new_text = text + charset_tuple[tok - 1]
+                        new_sum = prob_sum + float(step_p[tok])
+                        new_cnt = char_count + 1
+                        prev_a = next_by_text.get(new_text)
+                        if prev_a is None or new_lp > prev_a[0]:
+                            next_by_text[new_text] = (new_lp, new_text, new_sum, new_cnt)
+                    else:
+                        prev_a = next_by_text.get(text)
+                        if prev_a is None or new_lp > prev_a[0]:
+                            next_by_text[text] = (new_lp, text, prob_sum, char_count)
+
+            active = sorted(next_by_text.values(), key=lambda x: (-x[0], x[1]))[:width]
+
+        for cum_lp, text, prob_sum, char_count in active:
+            _record_completed(cum_lp, text, prob_sum, char_count)
+
+        top_candidates = sorted(
+            completed_by_text.items(), key=lambda kv: (-kv[1][0], kv[0])
+        )[:width]
+
+        best_text = ""
+        best_conf = 0.0
+        best_key: tuple[float, float] | None = None
+        for text, (cum_lp, mean_p) in top_candidates:
+            g_score = score_engineering_grammar(text) if text.strip() else 0.0
+            total_score = cum_lp + bonus * g_score
+            cand_key = (total_score, cum_lp)
+            if best_key is None or cand_key > best_key:
+                best_key = cand_key
+                best_text = text
+                best_conf = mean_p
+
+        if not best_text:
+            decoded.append(("", 0.0))
+        else:
+            decoded.append((best_text, float(best_conf)))
+
+    return decoded
+
+
 class ParseqOcrAdapter:
     """Recognizes handwritten engineering text crops via batched ONNX PARSeq inference."""
 
@@ -120,7 +264,20 @@ class ParseqOcrAdapter:
         crop_pad_ratio: float = 0.10,
         vertical_aspect_ratio: float = 1.2,
         near_square_low: float = 0.8,
+        decode_mode: OcrDecodeMode = "greedy",
+        beam_width: int = 5,
+        grammar_bonus: float = 2.0,
     ) -> None:
+        if decode_mode not in ("greedy", "grammar_beam"):
+            raise ValueError(
+                f"Unsupported decode_mode {decode_mode!r}; expected 'greedy' or 'grammar_beam'."
+            )
+        if not _is_valid_int(beam_width) or int(beam_width) <= 0:
+            raise ValueError(f"beam_width must be a positive integer, got {beam_width!r}.")
+        if not _is_finite_real(grammar_bonus) or float(grammar_bonus) < 0.0:
+            raise ValueError(
+                f"grammar_bonus must be a finite non-negative number, got {grammar_bonus!r}."
+            )
         if not _is_valid_int(img_height) or int(img_height) <= 0:
             raise ValueError(f"img_height must be a positive integer, got {img_height!r}.")
         if not _is_valid_int(img_width) or int(img_width) <= 0:
@@ -161,6 +318,9 @@ class ParseqOcrAdapter:
         self.crop_pad_ratio = float(crop_pad_ratio)
         self.vertical_aspect_ratio = float(vertical_aspect_ratio)
         self.near_square_low = float(near_square_low)
+        self.decode_mode: OcrDecodeMode = decode_mode
+        self.beam_width = int(beam_width)
+        self.grammar_bonus = float(grammar_bonus)
 
         if session is not None:
             self._session = session
@@ -255,7 +415,16 @@ class ParseqOcrAdapter:
                 f"Expected OCR logits shape ({len(candidate_tensors)}, T, V), got {logits.shape}."
             )
 
-        decoded = decode_parseq_logits(logits, self.charset, eos_id=0)
+        if self.decode_mode == "grammar_beam":
+            decoded = decode_parseq_logits_grammar_beam(
+                logits,
+                self.charset,
+                eos_id=0,
+                beam_width=self.beam_width,
+                grammar_bonus=self.grammar_bonus,
+            )
+        else:
+            decoded = decode_parseq_logits(logits, self.charset, eos_id=0)
         best_by_det: dict[int, tuple[str, float]] = {}
         for det_idx, (raw_text, conf) in zip(candidate_det_indices, decoded, strict=True):
             cleaned = raw_text.strip()
