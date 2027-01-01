@@ -8,4 +8,5 @@ ngspice_timeout_s: 10.0
 models_dir: null
 device: auto
 det_conf_threshold: 0.25
+det_component_nms_iou: 0.55
 wire_threshold: 0.5

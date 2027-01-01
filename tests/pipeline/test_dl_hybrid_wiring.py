@@ -515,10 +515,25 @@ def test_pipeline_config_loads_extended_fields():
     assert ip_cfg.models_dir is None
     assert ip_cfg.device == "auto"
     assert ip_cfg.det_conf_threshold == 0.25
+    assert ip_cfg.det_component_nms_iou == pytest.approx(0.55)
     assert ip_cfg.wire_threshold == 0.5
 
     dl_cfg = PipelineConfig.from_yaml(_CONFIGS_DIR / "dl_hybrid.yaml")
     assert dl_cfg.models_dir is None
     assert dl_cfg.device == "auto"
     assert dl_cfg.det_conf_threshold == 0.25
+    assert dl_cfg.det_component_nms_iou == pytest.approx(0.55)
     assert dl_cfg.wire_threshold == 0.5
+
+
+def test_orchestrator_passes_det_component_nms_iou_to_detector(tmp_path: Path) -> None:
+    bundle_dir = _write_test_bundle(tmp_path / "bundle_nms")
+    cfg = PipelineConfig(
+        mode="dl_hybrid",
+        wire_mode="unet",
+        device="cpu",
+        det_component_nms_iou=0.55,
+    )
+    orch = PipelineOrchestrator.from_models_dir(bundle_dir, config=cfg)
+    assert isinstance(orch.detector, YoloPoseDetector)
+    assert orch.detector.component_nms_iou == pytest.approx(0.55)

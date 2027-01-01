@@ -1,0 +1,20 @@
+{
+  "n_samples": 100,
+  "overlap_iou_threshold": 0.45,
+  "erc_failed_samples": 3,
+  "erc_error_counts": {
+    "DANGLING_PIN": 1,
+    "MISSING_VALUE": 2
+  },
+  "erc_warning_counts": {},
+  "unresolved_texts_total": 46,
+  "samples_with_unresolved_texts": 36,
+  "samples_with_component_overlap": 0,
+  "component_overlap_pairs_total": 0,
+  "overlap_pair_types": {},
+  "erc_failed_sample_ids": [
+    "sample_45",
+    "sample_74",
+    "sample_83"
+  ]
+}

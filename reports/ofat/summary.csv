@@ -1,0 +1,3 @@
+exp_id,track,parent_anchor,single_factor_changed,val_primary_metric,val_l1_map50,val_l1_cer,val_l2_erc,val_l3_iso,val_l3_f1,val_l4_ac,val_l5_1pct,val_l5_5pct,cghd_val_key_metric,cuda_lat_ms,peak_vram_gib,decision,artifact_path
+E0,Base,-,Frozen m2-l4-v2 baseline,L5@1%=0.830; L3Iso=0.910,0.997,0.006,0.890,0.910,0.972,0.890,0.830,0.840,N/A (not local),190.4,1.477,ANCHOR,reports/ofat/E0/
+S1,S,E0,Class-Agnostic NMS IoU=0.55 (component classes; refusal-safe),L5@1%=0.900 (+0.070); L3Iso=0.990 (+0.080),0.997 (+0.000),0.006 (+0.000),0.970 (+0.080),0.990 (+0.080),0.996 (+0.024),0.970 (+0.080),0.900 (+0.070),0.910 (+0.070),N/A (not local),190.9,1.477,PROMOTE,reports/ofat/S1/

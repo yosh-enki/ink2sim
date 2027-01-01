@@ -603,3 +603,137 @@ def test_detector_and_refiner_load_from_model_path_and_validate_args(tmp_path: P
         CropPortHeadRefiner(model_path=hm_path, crop_size=0)
     with pytest.raises(ValueError, match="pad_scale"):
         CropPortHeadRefiner(model_path=hm_path, pad_scale=0.0)
+    with pytest.raises(ValueError, match="component_nms_iou"):
+        YoloPoseDetector(model_path=det_path, component_nms_iou=1.2)
+    with pytest.raises(ValueError, match="component_nms_iou"):
+        YoloPoseDetector(model_path=det_path, component_nms_iou=-0.1)
+
+
+def test_component_agnostic_nms_suppresses_same_and_cross_class_ghost_boxes() -> None:
+    """S1: class-agnostic NMS removes duplicate/cross-class ghosts while preserving structural
+    boxes and guaranteeing Refusal > Silent Substitution for unsupported_symbol."""
+    rgb = np.full((1024, 1024, 3), 255, dtype=np.uint8)
+    iac_id = float(REGISTRY[ComponentType.IAC].class_id)
+    idc_id = float(REGISTRY[ComponentType.IDC].class_id)
+    r_id = float(REGISTRY[ComponentType.RESISTOR].class_id)
+    txt_id = float(REGISTRY[ComponentType.TEXT].class_id)
+    junc_id = float(REGISTRY[ComponentType.JUNCTION].class_id)
+    unsup_id = float(REGISTRY[ComponentType.UNSUPPORTED_SYMBOL].class_id)
+
+    def row(
+        x1: float, y1: float, x2: float, y2: float, score: float, cls_id: float
+    ) -> list[float]:
+        return [
+            x1,
+            y1,
+            x2,
+            y2,
+            score,
+            cls_id,
+            x1,
+            0.5 * (y1 + y2),
+            0.9,
+            x2,
+            0.5 * (y1 + y2),
+            0.9,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+        ]
+
+    preds = np.array(
+        [
+            # 1. Cross-class ghost pair: iac (0.91) vs idc (0.58) at high IoU -> keep iac only.
+            row(100.0, 100.0, 200.0, 200.0, 0.91, iac_id),
+            row(104.0, 102.0, 202.0, 198.0, 0.58, idc_id),
+            # 2. Same-class ghost pair: resistor (0.87) vs resistor (0.42) -> keep 0.87 only.
+            row(300.0, 100.0, 420.0, 180.0, 0.87, r_id),
+            row(305.0, 102.0, 422.0, 178.0, 0.42, r_id),
+            # 3. Structural boxes overlapping resistor -> MUST survive.
+            row(305.0, 102.0, 415.0, 175.0, 0.70, txt_id),
+            row(302.0, 104.0, 418.0, 176.0, 0.65, junc_id),
+            # 4. Refusal safety: resistor (0.65) overlapping unsupported_symbol (0.55)
+            #    -> unsupported_symbol MUST survive (never silently suppressed by a component).
+            row(600.0, 300.0, 700.0, 400.0, 0.65, r_id),
+            row(602.0, 302.0, 698.0, 398.0, 0.55, unsup_id),
+            # 5. Duplicate unsupported_symbol (0.40) overlapping (0.55) -> dropped.
+            row(604.0, 304.0, 696.0, 396.0, 0.40, unsup_id),
+            # 6. Distinct non-overlapping resistor -> MUST survive.
+            row(800.0, 600.0, 920.0, 660.0, 0.82, r_id),
+        ],
+        dtype=np.float32,
+    )[None, ...]
+
+    model_bytes = _build_constant_output_onnx_bytes(preds, input_shape=[1, 3, 1024, 1024])
+
+    # Baseline (component_nms_iou=None) preserves all 10 raw end2end detections.
+    det_off = YoloPoseDetector(
+        session=_make_ort_session(model_bytes),
+        imgsz=1024,
+        conf_threshold=0.25,
+        output_format="end2end_pose",
+        component_nms_iou=None,
+    )
+    assert len(det_off.detect(_make_normalized_image(rgb))) == 10
+
+    # With component_nms_iou=0.55: idc ghost, duplicate resistor, and duplicate unsupported dropped.
+    det_on = YoloPoseDetector(
+        session=_make_ort_session(model_bytes),
+        imgsz=1024,
+        conf_threshold=0.25,
+        output_format="end2end_pose",
+        component_nms_iou=0.55,
+    )
+    kept = det_on.detect(_make_normalized_image(rgb))
+    assert len(kept) == 7
+    kept_types_confs = [(d.type, round(d.confidence, 2)) for d in kept]
+    assert (ComponentType.IAC, 0.91) in kept_types_confs
+    assert (ComponentType.IDC, 0.58) not in kept_types_confs
+    assert (ComponentType.RESISTOR, 0.87) in kept_types_confs
+    assert (ComponentType.RESISTOR, 0.42) not in kept_types_confs
+    assert (ComponentType.TEXT, 0.70) in kept_types_confs
+    assert (ComponentType.JUNCTION, 0.65) in kept_types_confs
+    assert (ComponentType.UNSUPPORTED_SYMBOL, 0.55) in kept_types_confs
+    assert (ComponentType.UNSUPPORTED_SYMBOL, 0.40) not in kept_types_confs
+    assert (ComponentType.RESISTOR, 0.82) in kept_types_confs
+    # Still sorted by descending confidence.
+    confs = [d.confidence for d in kept]
+    assert confs == sorted(confs, reverse=True)
+
+
+def test_component_agnostic_nms_runs_before_port_refiner() -> None:
+    """Ghost component boxes must be pruned before invoking CropPortHeadRefiner."""
+    rgb = np.full((1024, 1024, 3), 255, dtype=np.uint8)
+    r_id = float(REGISTRY[ComponentType.RESISTOR].class_id)
+    preds = np.array(
+        [
+            [100.0, 100.0, 200.0, 160.0, 0.92, r_id, *([0.0] * 12)],
+            [102.0, 101.0, 198.0, 159.0, 0.48, r_id, *([0.0] * 12)],
+        ],
+        dtype=np.float32,
+    )[None, ...]
+
+    class _SpyPortRefiner:
+        def __init__(self) -> None:
+            self.seen_counts: list[int] = []
+
+        def refine_detections(
+            self, _image: NormalizedImage, detections: list[RawDetection]
+        ) -> list[RawDetection]:
+            self.seen_counts.append(len(detections))
+            return detections
+
+    spy = _SpyPortRefiner()
+    det = YoloPoseDetector(
+        session=_make_ort_session(
+            _build_constant_output_onnx_bytes(preds, input_shape=[1, 3, 1024, 1024])
+        ),
+        component_nms_iou=0.55,
+        port_refiner=spy,  # type: ignore[arg-type]
+    )
+    out = det.detect(_make_normalized_image(rgb))
+    assert len(out) == 1
+    assert spy.seen_counts == [1]

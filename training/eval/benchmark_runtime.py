@@ -138,6 +138,8 @@ def benchmark_runtime(
     warmup_runs: int = 2,
     max_latency_s: float = 2.5,
     max_vram_gb: float = 2.5,
+    config: PipelineConfig | None = None,
+    orchestrator: PipelineOrchestrator | None = None,
 ) -> RuntimeBenchmarkReport:
     """Warm up and profile ``PipelineOrchestrator.from_models_dir`` parse latency and VRAM."""
     if not sample_images:
@@ -155,14 +157,26 @@ def benchmark_runtime(
         if not img_path.is_file():
             raise FileNotFoundError(f"Benchmark sample image not found: {img_path}")
 
-    mode = "dl_hybrid" if wire_mode == "unet" else "ip_baseline"
-    config = PipelineConfig(
-        mode=mode,
-        wire_mode=wire_mode,
-        device=device,
-        models_dir=resolved_models_dir,
-    )
-    orchestrator = PipelineOrchestrator.from_models_dir(resolved_models_dir, config=config)
+    if orchestrator is None:
+        mode = "dl_hybrid" if wire_mode == "unet" else "ip_baseline"
+        if config is None:
+            effective_config = PipelineConfig(
+                mode=mode,
+                wire_mode=wire_mode,
+                device=device,
+                models_dir=resolved_models_dir,
+            )
+        else:
+            effective_config = config.model_copy(
+                update={
+                    "wire_mode": wire_mode,
+                    "device": device,
+                    "models_dir": resolved_models_dir,
+                }
+            )
+        orchestrator = PipelineOrchestrator.from_models_dir(
+            resolved_models_dir, config=effective_config
+        )
 
     peak_vram_gb = _sample_peak_vram_gb(None)
     for idx in range(warmup_runs):

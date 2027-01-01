@@ -1,0 +1,34 @@
+{
+  "n_samples": 100,
+  "overlap_iou_threshold": 0.45,
+  "erc_failed_samples": 11,
+  "erc_error_counts": {
+    "DANGLING_PIN": 1,
+    "MISSING_VALUE": 11,
+    "VOLTAGE_SOURCE_LOOP": 5
+  },
+  "erc_warning_counts": {},
+  "unresolved_texts_total": 46,
+  "samples_with_unresolved_texts": 36,
+  "samples_with_component_overlap": 8,
+  "component_overlap_pairs_total": 9,
+  "overlap_pair_types": {
+    "capacitor+capacitor": 3,
+    "inductor+inductor": 2,
+    "resistor+resistor": 1,
+    "vac+vac": 3
+  },
+  "erc_failed_sample_ids": [
+    "sample_4",
+    "sample_7",
+    "sample_12",
+    "sample_19",
+    "sample_45",
+    "sample_50",
+    "sample_74",
+    "sample_81",
+    "sample_83",
+    "sample_85",
+    "sample_99"
+  ]
+}

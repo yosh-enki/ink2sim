@@ -9,7 +9,7 @@ from typing import Any, Literal
 import cv2
 import numpy as np
 
-from ink2sim.domain.registry import CLASS_ID_TO_TYPE
+from ink2sim.domain.registry import CLASS_ID_TO_TYPE, ComponentType
 from ink2sim.ports.stages import NormalizedImage, RawDetection
 from ink2sim.runtime.onnx_session import DevicePreference
 from ink2sim.stages.detect.port_heatmap_head import (
@@ -29,6 +29,9 @@ _KPT_STRIDE = 3
 _END2END_ROW_WIDTH = 6 + MAX_KEYPOINTS * _KPT_STRIDE  # 18
 _RAW_CHANNEL_COUNT = 4 + _NUM_CLASSES + MAX_KEYPOINTS * _KPT_STRIDE  # 28
 _VALID_OUTPUT_FORMATS: frozenset[str] = frozenset({"end2end_pose", "raw_pose"})
+_STRUCTURAL_TYPES: frozenset[ComponentType] = frozenset(
+    {ComponentType.TEXT, ComponentType.JUNCTION, ComponentType.CROSSOVER}
+)
 
 
 def letterbox_rgb(
@@ -102,6 +105,49 @@ def _nms_indices(boxes: np.ndarray, scores: np.ndarray, iou_threshold: float) ->
         order = rest[ious <= iou_threshold]
 
     return keep
+
+
+def _apply_nms_to_subset(
+    detections: list[RawDetection], iou_threshold: float
+) -> list[RawDetection]:
+    if len(detections) <= 1:
+        return list(detections)
+    boxes = np.asarray([d.bbox for d in detections], dtype=np.float32)
+    scores = np.asarray([d.confidence for d in detections], dtype=np.float32)
+    keep = _nms_indices(boxes, scores, iou_threshold)
+    return [detections[idx] for idx in keep]
+
+
+def _apply_component_agnostic_nms(
+    detections: list[RawDetection], iou_threshold: float
+) -> list[RawDetection]:
+    """Suppress overlapping same/cross-class component ghosts without dropping refusals.
+
+    Structural classes (``text``, ``junction``, ``crossover``) are kept untouched.
+    ``unsupported_symbol`` undergoes same-class NMS only so a simulatable component can
+    never suppress a refusal detection (Refusal > Silent Substitution).
+    """
+    if len(detections) <= 1:
+        return list(detections)
+
+    structural: list[RawDetection] = []
+    unsupported: list[RawDetection] = []
+    simulatable: list[RawDetection] = []
+    for det in detections:
+        if det.type in _STRUCTURAL_TYPES:
+            structural.append(det)
+        elif det.type == ComponentType.UNSUPPORTED_SYMBOL:
+            unsupported.append(det)
+        else:
+            simulatable.append(det)
+
+    kept = (
+        structural
+        + _apply_nms_to_subset(unsupported, iou_threshold)
+        + _apply_nms_to_subset(simulatable, iou_threshold)
+    )
+    kept.sort(key=lambda d: d.confidence, reverse=True)
+    return kept
 
 
 def _validate_class_id(raw_cls_id: float) -> int:
@@ -179,6 +225,7 @@ class YoloPoseDetector:
         conf_threshold: float = 0.25,
         kpt_threshold: float = 0.3,
         iou_threshold: float = 0.45,
+        component_nms_iou: float | None = None,
         output_format: OutputFormat = "end2end_pose",
         port_refiner: CropPortHeadRefiner | None = None,
     ) -> None:
@@ -195,6 +242,13 @@ class YoloPoseDetector:
         if not is_finite_real(iou_threshold) or not (0.0 <= float(iou_threshold) <= 1.0):
             raise ValueError(
                 f"iou_threshold must be a finite number in [0, 1], got {iou_threshold!r}."
+            )
+        if component_nms_iou is not None and (
+            not is_finite_real(component_nms_iou) or not (0.0 <= float(component_nms_iou) <= 1.0)
+        ):
+            raise ValueError(
+                "component_nms_iou must be None or a finite number in [0, 1], "
+                f"got {component_nms_iou!r}."
             )
         if output_format not in _VALID_OUTPUT_FORMATS:
             raise ValueError(
@@ -215,6 +269,9 @@ class YoloPoseDetector:
         self.conf_threshold = float(conf_threshold)
         self.kpt_threshold = float(kpt_threshold)
         self.iou_threshold = float(iou_threshold)
+        self.component_nms_iou: float | None = (
+            None if component_nms_iou is None else float(component_nms_iou)
+        )
         self.output_format: OutputFormat = output_format
         self.port_refiner = port_refiner
 
@@ -356,6 +413,9 @@ class YoloPoseDetector:
             detections = self._decode_end2end_pose(raw, scale, pad_x, pad_y, img_w, img_h)
         else:
             detections = self._decode_raw_pose(raw, scale, pad_x, pad_y, img_w, img_h)
+
+        if self.component_nms_iou is not None:
+            detections = _apply_component_agnostic_nms(detections, self.component_nms_iou)
 
         if self.port_refiner is not None:
             detections = self.port_refiner.refine_detections(image, detections)

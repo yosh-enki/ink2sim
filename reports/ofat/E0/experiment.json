@@ -1,0 +1,153 @@
+{
+  "schema_version": "1.0",
+  "timestamp_utc": "2026-12-30T18:47:59.192958+00:00",
+  "exp_id": "E0",
+  "track": "Base",
+  "parent_anchor": "-",
+  "single_factor_changed": "Frozen m2-l4-v2 baseline",
+  "decision": "ANCHOR",
+  "models_dir": "models",
+  "manifest_version": "m2-l4-v2",
+  "val_manifest": "data/processed/eval_manifests/val.json",
+  "config": {
+    "mode": "dl_hybrid",
+    "wire_mode": "unet",
+    "crossing_mode": "180deg",
+    "assoc_mode": "hungarian3",
+    "long_side": 1024,
+    "bleed_floating_ac": false,
+    "ngspice_timeout_s": 10.0,
+    "models_dir": null,
+    "device": "cuda",
+    "det_conf_threshold": 0.25,
+    "det_component_nms_iou": null,
+    "wire_threshold": 0.5
+  },
+  "eval_val": {
+    "manifest_path": "data/processed/eval_manifests/val.json",
+    "n_total_samples": 100,
+    "use_oracle_perception": false,
+    "levels_requested": [
+      1,
+      2,
+      3,
+      4,
+      5
+    ],
+    "caveats": [],
+    "level1_perception": {
+      "n_evaluated": 100,
+      "map50": 0.9966201200685866,
+      "map50_95": 0.9363565393790785,
+      "mean_port_oks": 0.9824109736542924,
+      "mean_port_l2_px": 0.4598375170779697,
+      "mean_wire_iou": 0.9772383706293368,
+      "cer": 0.00614304519526108,
+      "wer": 0.01375
+    },
+    "level2_erc": {
+      "n_evaluated": 100,
+      "pass_rate": 0.89,
+      "zero_dangling_rate": 0.99,
+      "dc_path_valid_rate": 1.0,
+      "ground_valid_rate": 1.0,
+      "unsupported_refusal_precision": null
+    },
+    "level3_topology": {
+      "n_evaluated": 100,
+      "bipartite_isomorphism_rate": 0.91,
+      "mean_terminal_pair_f1": 0.9718154761904763,
+      "mean_edit_count": 0.55,
+      "mean_ned": 0.02818452380952381
+    },
+    "level4_executability": {
+      "n_evaluated": 100,
+      "overall_rate": 0.89,
+      "op_rate": 0.89,
+      "ac_rate": 0.89
+    },
+    "level5_functional": {
+      "n_evaluated": 100,
+      "tol_1pct_rate": 0.83,
+      "tol_5pct_rate": 0.84
+    }
+  },
+  "deltas_vs_anchor": null,
+  "diagnostics_val": {
+    "n_samples": 100,
+    "overlap_iou_threshold": 0.45,
+    "erc_failed_samples": 11,
+    "erc_error_counts": {
+      "DANGLING_PIN": 1,
+      "MISSING_VALUE": 11,
+      "VOLTAGE_SOURCE_LOOP": 5
+    },
+    "erc_warning_counts": {},
+    "unresolved_texts_total": 46,
+    "samples_with_unresolved_texts": 36,
+    "samples_with_component_overlap": 8,
+    "component_overlap_pairs_total": 9,
+    "overlap_pair_types": {
+      "capacitor+capacitor": 3,
+      "inductor+inductor": 2,
+      "resistor+resistor": 1,
+      "vac+vac": 3
+    },
+    "erc_failed_sample_ids": [
+      "sample_4",
+      "sample_7",
+      "sample_12",
+      "sample_19",
+      "sample_45",
+      "sample_50",
+      "sample_74",
+      "sample_81",
+      "sample_83",
+      "sample_85",
+      "sample_99"
+    ]
+  },
+  "runtime_summary": {
+    "providers": [
+      "CUDAExecutionProvider",
+      "CPUExecutionProvider"
+    ],
+    "median_latency_ms": 190.4,
+    "p95_latency_ms": 200.4,
+    "peak_vram_gib": 1.477,
+    "stage_median_ms": {
+      "associate": 0.2628485090099275,
+      "detect": 30.0782689882908,
+      "erc": 0.22024099598638713,
+      "layout": 0.33917700056917965,
+      "ocr": 4.5402999967336655,
+      "preprocess": 7.175879494752735,
+      "refine": 0.00033949618227779865,
+      "topology": 22.949800506467,
+      "wire": 125.95666249399073
+    },
+    "passed_latency_gate": true,
+    "passed_vram_gate": true,
+    "passed": true
+  },
+  "summary_row": {
+    "exp_id": "E0",
+    "track": "Base",
+    "parent_anchor": "-",
+    "single_factor_changed": "Frozen m2-l4-v2 baseline",
+    "val_primary_metric": "L5@1%=0.830; L3Iso=0.910",
+    "val_l1_map50": "0.997",
+    "val_l1_cer": "0.006",
+    "val_l2_erc": "0.890",
+    "val_l3_iso": "0.910",
+    "val_l3_f1": "0.972",
+    "val_l4_ac": "0.890",
+    "val_l5_1pct": "0.830",
+    "val_l5_5pct": "0.840",
+    "cghd_val_key_metric": "N/A (not local)",
+    "cuda_lat_ms": "190.4",
+    "peak_vram_gib": "1.477",
+    "decision": "ANCHOR",
+    "artifact_path": "reports/ofat/E0/"
+  }
+}

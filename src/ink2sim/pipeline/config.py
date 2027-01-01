@@ -30,6 +30,7 @@ class PipelineConfig(BaseModel):
     models_dir: Path | None = None
     device: Literal["auto", "cuda", "cpu"] = "auto"
     det_conf_threshold: float = Field(default=0.25, ge=0.0, le=1.0)
+    det_component_nms_iou: float | None = Field(default=0.55, ge=0.0, le=1.0)
     wire_threshold: float = Field(default=0.5, ge=0.0, le=1.0)
 
     @classmethod

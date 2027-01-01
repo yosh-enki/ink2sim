@@ -193,6 +193,7 @@ class PipelineOrchestrator:
             device=cfg.device,
             imgsz=det_meta.get("imgsz", 1024),
             conf_threshold=cfg.det_conf_threshold,
+            component_nms_iou=cfg.det_component_nms_iou,
             output_format=det_meta.get("output_format", "end2end_pose"),
             port_refiner=port_refiner,
         )
