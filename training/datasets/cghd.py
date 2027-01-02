@@ -145,9 +145,10 @@ def _clip_bbox(
 
 def _parse_voc_xml(
     root: ET.Element, width: int, height: int
-) -> tuple[list[RawDetection], list[TextDetection]]:
+) -> tuple[list[RawDetection], list[TextDetection], list[str]]:
     detections: list[RawDetection] = []
     texts: list[TextDetection] = []
+    raw_labels: list[str] = []
 
     for obj in root.findall("object"):
         raw_name = (obj.findtext("name") or "").strip()
@@ -172,6 +173,7 @@ def _parse_voc_xml(
         detections.append(
             RawDetection(type=comp_type, bbox=bbox, confidence=1.0, keypoints=[])
         )
+        raw_labels.append(raw_name)
         if comp_type == ComponentType.TEXT:
             for tag in ("text", "value", "ocr"):
                 txt_val = (obj.findtext(tag) or "").strip()
@@ -179,7 +181,7 @@ def _parse_voc_xml(
                     texts.append(TextDetection(raw_text=txt_val, bbox=bbox, confidence=1.0))
                     break
 
-    return detections, texts
+    return detections, texts, raw_labels
 
 
 def harmonize_cghd(
@@ -233,7 +235,7 @@ def harmonize_cghd(
 
         width, height = _exif_image_size(img_path)
 
-        detections, texts = _parse_voc_xml(xml_root, width, height)
+        detections, texts, raw_labels = _parse_voc_xml(xml_root, width, height)
         wire_mask_path = _find_stroke_mask(root, xml_path, img_path.stem)
         if wire_mask_path is not None and _exif_image_size(wire_mask_path) != (width, height):
             wire_mask_path = None
@@ -262,6 +264,7 @@ def harmonize_cghd(
                 ground_truth_ir=None,
                 ground_truth_sim=None,
                 caveats=[],
+                raw_detection_labels=raw_labels,
             )
         )
 

@@ -609,6 +609,7 @@ def harmonize_digitize_hcd(raw_dir: Path, seed: int = 42) -> list[HarmonizedSamp
 
         raw_anns = rec.get("annotations") or rec.get("boxes") or []
         detections: list[RawDetection] = []
+        raw_labels: list[str] = []
         any_keypoints = False
         extra_hm_dirs = [data_root / "heatmaps", img_path.parent]
 
@@ -648,6 +649,7 @@ def harmonize_digitize_hcd(raw_dir: Path, seed: int = 42) -> list[HarmonizedSamp
                     keypoints=keypoints,
                 )
             )
+            raw_labels.append(raw_label.strip())
 
         has_ocr_field = "texts" in rec or "ocr" in rec
         raw_texts = rec.get("texts") if "texts" in rec else rec.get("ocr")
@@ -669,6 +671,7 @@ def harmonize_digitize_hcd(raw_dir: Path, seed: int = 42) -> list[HarmonizedSamp
                         keypoints=[],
                     )
                 )
+                raw_labels.append("text")
 
         wire_mask_path: Path | None = None
         if rec.get("wire_mask") or rec.get("wire_mask_path"):
@@ -703,6 +706,7 @@ def harmonize_digitize_hcd(raw_dir: Path, seed: int = 42) -> list[HarmonizedSamp
                 ground_truth_ir=None,
                 ground_truth_sim=None,
                 caveats=caveats,
+                raw_detection_labels=raw_labels,
             )
         )
 

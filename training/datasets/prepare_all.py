@@ -21,6 +21,7 @@ from training.datasets.schema import (
     export_eval_manifest,
     export_ocr_crops_dataset,
     export_unet_wire_dataset,
+    export_yolo_detect_dataset,
     export_yolo_pose_dataset,
     validate_drafter_disjoint,
 )
@@ -40,6 +41,8 @@ def prepare_all(
     degraded_ratio: float = 0.7,
     export_port_crops: bool = False,
     port_crops_max_per_class: int | None = None,
+    export_yolo_detect: bool = False,
+    export_yolo_detect_aux17: bool = False,
 ) -> dict[str, Any]:
     """Harmonize all enabled datasets, enforce zero leakage, and export unified artifacts."""
     for name, count in (
@@ -81,6 +84,16 @@ def prepare_all(
     validate_drafter_disjoint(all_samples)
 
     yolo_yaml = export_yolo_pose_dataset(all_samples, root / "yolo_pose")
+    yolo_det_yaml: Path | None = None
+    if export_yolo_detect:
+        yolo_det_yaml = export_yolo_detect_dataset(
+            all_samples, root / "yolo_det", taxonomy_mode="canonical_12"
+        )
+    yolo_det_aux17_yaml: Path | None = None
+    if export_yolo_detect_aux17:
+        yolo_det_aux17_yaml = export_yolo_detect_dataset(
+            all_samples, root / "yolo_det_aux17", taxonomy_mode="aux_17"
+        )
     unet_manifest = export_unet_wire_dataset(all_samples, root / "unet_wire")
     ocr_manifest = export_ocr_crops_dataset(all_samples, root / "parseq_ocr")
 
@@ -110,6 +123,13 @@ def prepare_all(
     if test_samples:
         eval_paths["test"] = str(export_eval_manifest(test_samples, eval_dir / "test.json"))
 
+    val_by_dataset: dict[str, list[HarmonizedSample]] = defaultdict(list)
+    for sample in val_samples:
+        val_by_dataset[sample.dataset_name].append(sample)
+    for ds_name, ds_samples in sorted(val_by_dataset.items()):
+        out_file = eval_dir / f"{ds_name}_val.json"
+        eval_paths[f"{ds_name}_val"] = str(export_eval_manifest(ds_samples, out_file))
+
     test_by_dataset: dict[str, list[HarmonizedSample]] = defaultdict(list)
     for sample in test_samples:
         test_by_dataset[sample.dataset_name].append(sample)
@@ -137,6 +157,10 @@ def prepare_all(
         "parseq_ocr": str(ocr_manifest),
         "eval_manifests": eval_paths,
     }
+    if yolo_det_yaml is not None:
+        exports_dict["yolo_det"] = str(yolo_det_yaml)
+    if yolo_det_aux17_yaml is not None:
+        exports_dict["yolo_det_aux17"] = str(yolo_det_aux17_yaml)
     if port_crops_manifest is not None:
         exports_dict["port_crops"] = str(port_crops_manifest)
 

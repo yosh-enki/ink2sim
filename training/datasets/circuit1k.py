@@ -167,10 +167,11 @@ def _find_yolo_label(raw_dir: Path, img_path: Path, split_hint: SplitName | None
 
 def _parse_yolo_labels(
     label_path: Path | None, class_names: list[str], width: int, height: int
-) -> list[RawDetection]:
+) -> tuple[list[RawDetection], list[str]]:
     if label_path is None:
-        return []
+        return [], []
     detections: list[RawDetection] = []
+    raw_labels: list[str] = []
     for raw_line in label_path.read_text(encoding="utf-8").splitlines():
         tokens = raw_line.strip().split()
         if len(tokens) < 5:
@@ -192,7 +193,8 @@ def _parse_yolo_labels(
         detections.append(
             RawDetection(type=comp_type, bbox=(x1, y1, x2, y2), confidence=1.0, keypoints=[])
         )
-    return detections
+        raw_labels.append(raw_name)
+    return detections, raw_labels
 
 
 def _parse_ocr_bbox_from_row(row: dict[str, Any]) -> tuple[float, float, float, float] | None:
@@ -408,7 +410,7 @@ def harmonize_circuit1k(raw_dir: Path, seed: int = 42) -> list[HarmonizedSample]
             width, height = img.size
 
         label_path = _find_yolo_label(root, img_path, split_hint)
-        detections = _parse_yolo_labels(label_path, class_names, width, height)
+        detections, raw_labels = _parse_yolo_labels(label_path, class_names, width, height)
 
         texts = list(ocr_by_key.get(img_path.name) or ocr_by_key.get(img_path.stem) or [])
         netlist_path = _find_netlist(root, img_path)
@@ -437,6 +439,7 @@ def harmonize_circuit1k(raw_dir: Path, seed: int = 42) -> list[HarmonizedSample]
                 ground_truth_ir=gt_ir,
                 ground_truth_sim=None,
                 caveats=list(CIRCUIT1K_CAVEATS),
+                raw_detection_labels=raw_labels,
             )
         )
 

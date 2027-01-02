@@ -38,6 +38,10 @@ class PipelineConfig(BaseModel):
     det_conf_threshold: float = Field(default=0.25, ge=0.0, le=1.0)
     det_component_nms_iou: float | None = Field(default=0.55, ge=0.0, le=1.0)
     det_text_nms_iou: float | None = Field(default=0.65, ge=0.0, le=1.0)
+    det_tiling_enabled: bool = False
+    det_tiling_overlap: float = Field(default=0.25, ge=0.0, lt=0.5)
+    det_tiling_min_dim: int = Field(default=1600, ge=0)
+    det_wbf_iou: float = Field(default=0.55, ge=0.0, le=1.0)
     wire_threshold: float = Field(default=0.55, ge=0.0, le=1.0)
     wire_low_threshold: float | None = Field(default=0.25, ge=0.0, le=1.0)
     ocr_decode_mode: OcrDecodeMode = "grammar_beam"

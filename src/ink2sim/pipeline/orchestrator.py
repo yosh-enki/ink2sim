@@ -221,6 +221,25 @@ class PipelineOrchestrator:
             )
 
         det_meta = manifest.detector.metadata
+        tiling_meta = det_meta.get("tiling_config")
+        tiling_dict = tiling_meta if isinstance(tiling_meta, dict) else {}
+        tiling_enabled = bool(cfg.det_tiling_enabled or tiling_dict.get("enabled", False))
+        tiling_overlap = float(
+            tiling_dict.get("overlap", cfg.det_tiling_overlap)
+            if not cfg.det_tiling_enabled
+            else cfg.det_tiling_overlap
+        )
+        tiling_min_dim = int(
+            tiling_dict.get("min_dim", cfg.det_tiling_min_dim)
+            if not cfg.det_tiling_enabled
+            else cfg.det_tiling_min_dim
+        )
+        wbf_iou = float(
+            tiling_dict.get("wbf_iou", cfg.det_wbf_iou)
+            if not cfg.det_tiling_enabled
+            else cfg.det_wbf_iou
+        )
+        raw_remap = det_meta.get("class_id_remap") or det_meta.get("aux_unsupported_map")
         detector = YoloPoseDetector(
             resolved_dir / manifest.detector.filename,
             device=cfg.device,
@@ -230,6 +249,12 @@ class PipelineOrchestrator:
             text_nms_iou=cfg.det_text_nms_iou,
             output_format=det_meta.get("output_format", "end2end_pose"),
             port_refiner=port_refiner,
+            class_id_remap=raw_remap if isinstance(raw_remap, dict) else None,
+            num_raw_classes=det_meta.get("num_raw_classes"),
+            tiling_enabled=tiling_enabled,
+            tiling_overlap=tiling_overlap,
+            tiling_min_dim=tiling_min_dim,
+            wbf_iou_threshold=wbf_iou,
         )
 
         wire_meta = manifest.wire_seg.metadata

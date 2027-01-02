@@ -162,6 +162,7 @@ class CropPortHeadRefiner:
         crop_size: int = 320,
         pad_scale: float = 1.1,
         peak_threshold: float = 0.25,
+        max_batch_size: int = 32,
     ) -> None:
         if not is_valid_int(crop_size) or crop_size <= 0:
             raise ValueError(f"crop_size must be a positive integer, got {crop_size!r}.")
@@ -170,6 +171,10 @@ class CropPortHeadRefiner:
         if not is_finite_real(peak_threshold) or not (0.0 <= float(peak_threshold) <= 1.0):
             raise ValueError(
                 f"peak_threshold must be a finite number in [0, 1], got {peak_threshold!r}."
+            )
+        if not is_valid_int(max_batch_size) or max_batch_size <= 0:
+            raise ValueError(
+                f"max_batch_size must be a positive integer, got {max_batch_size!r}."
             )
 
         self.model_path, self._session, self.active_providers, self._input_name = (
@@ -184,6 +189,7 @@ class CropPortHeadRefiner:
         self.crop_size = crop_size
         self.pad_scale = float(pad_scale)
         self.peak_threshold = float(peak_threshold)
+        self.max_batch_size = int(max_batch_size)
 
     def refine_detections(
         self,
@@ -225,23 +231,28 @@ class CropPortHeadRefiner:
         if not metas:
             return results
 
-        batch = np.ascontiguousarray(np.stack(crops, axis=0), dtype=np.float32)
-        outputs = self._session.run(None, {self._input_name: batch})
-        if not outputs:
-            raise RuntimeError("ONNX port heatmap session returned no outputs.")
+        hm_chunks: list[np.ndarray] = []
+        for start in range(0, len(crops), self.max_batch_size):
+            chunk_crops = crops[start : start + self.max_batch_size]
+            batch = np.ascontiguousarray(np.stack(chunk_crops, axis=0), dtype=np.float32)
+            outputs = self._session.run(None, {self._input_name: batch})
+            if not outputs:
+                raise RuntimeError("ONNX port heatmap session returned no outputs.")
+            chunk_hm = np.asarray(outputs[0], dtype=np.float32)
+            if (
+                chunk_hm.ndim != 4
+                or chunk_hm.shape[0] != len(chunk_crops)
+                or chunk_hm.shape[1] < max_kpts
+                or chunk_hm.shape[2] == 0
+                or chunk_hm.shape[3] == 0
+            ):
+                raise ValueError(
+                    f"Expected port heatmap output shape ({len(chunk_crops)}, >={max_kpts}, H, W), "
+                    f"got {chunk_hm.shape}."
+                )
+            hm_chunks.append(chunk_hm)
 
-        heatmaps = np.asarray(outputs[0], dtype=np.float32)
-        if (
-            heatmaps.ndim != 4
-            or heatmaps.shape[0] != len(metas)
-            or heatmaps.shape[1] < max_kpts
-            or heatmaps.shape[2] == 0
-            or heatmaps.shape[3] == 0
-        ):
-            raise ValueError(
-                f"Expected port heatmap output shape ({len(metas)}, >={max_kpts}, H, W), "
-                f"got {heatmaps.shape}."
-            )
+        heatmaps = hm_chunks[0] if len(hm_chunks) == 1 else np.concatenate(hm_chunks, axis=0)
 
         hm_h, hm_w = int(heatmaps.shape[2]), int(heatmaps.shape[3])
         for batch_idx, meta in enumerate(metas):

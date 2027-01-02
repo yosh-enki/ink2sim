@@ -18,11 +18,13 @@ from ink2sim.runtime.manifest import (
 )
 from ink2sim.stages.ocr.parseq_ocr import OcrCropPadMode
 
-DetectorFormat = Literal["end2end_pose", "raw_pose"]
+DetectorFormat = Literal["end2end_pose", "raw_pose", "end2end_det", "raw_det", "rtdetr_det"]
 
-_VALID_DETECTOR_FORMATS: frozenset[str] = frozenset({"end2end_pose", "raw_pose"})
-_END2END_ROW_WIDTH = 18
-_RAW_CHANNEL_COUNT = 28
+_VALID_DETECTOR_FORMATS: frozenset[str] = frozenset(
+    {"end2end_pose", "raw_pose", "end2end_det", "raw_det", "rtdetr_det"}
+)
+_END2END_POSE_ROW_WIDTH = 18
+_END2END_DET_ROW_WIDTH = 6
 
 
 def _normalize_shape(shape: list[Any] | tuple[Any, ...]) -> list[int | str]:
@@ -91,6 +93,8 @@ def build_model_manifest(
     port_head_onnx: Path | None = None,
     bundle_version: str = "m2",
     detector_output_format: DetectorFormat = "end2end_pose",
+    detector_license: str | None = None,
+    detector_extra_metadata: dict[str, Any] | None = None,
     ocr_crop_pad_mode: OcrCropPadMode = "stretch",
     ocr_extra_metadata: dict[str, Any] | None = None,
     training_info: dict[str, Any] | None = None,
@@ -111,17 +115,33 @@ def build_model_manifest(
     ocr_rel, ocr_path = _stage_artifact(ocr_onnx, resolved_dir, used_filenames, "ocr")
 
     det_in, det_out = _inspect_onnx(det_path, "detector")
+    extra_det_meta = dict(detector_extra_metadata) if detector_extra_metadata else {}
+    raw_nc = int(extra_det_meta.get("num_raw_classes", 12))
     if detector_output_format == "end2end_pose":
-        if len(det_out) != 3 or det_out[2] != _END2END_ROW_WIDTH:
+        if len(det_out) != 3 or det_out[2] != _END2END_POSE_ROW_WIDTH:
             raise ValueError(
                 f"Detector output shape {det_out} does not match 'end2end_pose' "
-                f"([1, N, {_END2END_ROW_WIDTH}])."
+                f"([1, N, {_END2END_POSE_ROW_WIDTH}])."
             )
-    else:
-        if len(det_out) != 3 or det_out[1] != _RAW_CHANNEL_COUNT:
+    elif detector_output_format == "raw_pose":
+        expected_ch = 4 + raw_nc + 12
+        if len(det_out) != 3 or det_out[1] != expected_ch:
             raise ValueError(
                 f"Detector output shape {det_out} does not match 'raw_pose' "
-                f"([1, {_RAW_CHANNEL_COUNT}, M])."
+                f"([1, {expected_ch}, M])."
+            )
+    elif detector_output_format in ("end2end_det", "rtdetr_det"):
+        if len(det_out) != 3 or det_out[2] != _END2END_DET_ROW_WIDTH:
+            raise ValueError(
+                f"Detector output shape {det_out} does not match '{detector_output_format}' "
+                f"([1, N, {_END2END_DET_ROW_WIDTH}])."
+            )
+    else:  # raw_det
+        expected_ch = 4 + raw_nc
+        if len(det_out) != 3 or det_out[1] != expected_ch:
+            raise ValueError(
+                f"Detector output shape {det_out} does not match 'raw_det' "
+                f"([1, {expected_ch}, M])."
             )
 
     wire_in, _wire_out = _inspect_onnx(wire_path, "wire_seg")
@@ -134,18 +154,29 @@ def build_model_manifest(
             f"OCR output vocab size {ocr_out[2]} is smaller than required minimum {min_vocab}."
         )
 
+    is_pose = detector_output_format in ("end2end_pose", "raw_pose")
+    resolved_det_license = (
+        detector_license
+        if detector_license is not None
+        else ("Apache-2.0" if detector_output_format == "rtdetr_det" else "AGPL-3.0-only")
+    )
+    det_metadata: dict[str, Any] = {
+        "output_format": detector_output_format,
+        "imgsz": _int_dim(det_in, 2, 1024),
+    }
+    if is_pose:
+        det_metadata["kpt_shape"] = [4, 3]
+    if extra_det_meta:
+        det_metadata.update(extra_det_meta)
+
     det_spec = ModelArtifactSpec(
         filename=det_rel,
         sha256=compute_sha256(det_path),
-        task="detector_pose",
+        task="detector_pose" if is_pose else "detector_box",
         input_shape=det_in,
         version=bundle_version,
-        license="AGPL-3.0-only",
-        metadata={
-            "output_format": detector_output_format,
-            "imgsz": _int_dim(det_in, 2, 1024),
-            "kpt_shape": [4, 3],
-        },
+        license=resolved_det_license,
+        metadata=det_metadata,
     )
     wire_spec = ModelArtifactSpec(
         filename=wire_rel,

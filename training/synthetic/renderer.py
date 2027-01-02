@@ -42,6 +42,20 @@ _FONT_CANDIDATES: tuple[Path, ...] = (
 
 
 @dataclass
+class RenderStyle:
+    """Visual style parameters controlling pen color, paper tint, stroke width, curves, and font."""
+
+    ink_color: tuple[int, int, int] = _INK_COLOR
+    bg_color: tuple[int, int, int] = (_BG_COLOR, _BG_COLOR, _BG_COLOR)
+    wire_thickness: int = _WIRE_THICKNESS
+    symbol_thickness: int = _SYMBOL_THICKNESS
+    jitter_amp: float | None = None
+    wire_curve_amp: float = 0.0
+    font_path: Path | None = None
+    font_size: int = _FONT_SIZE
+
+
+@dataclass
 class RenderedCircuit:
     """Rasterized RGB schematic, binary wire mask, and aligned detection/text annotations."""
 
@@ -51,7 +65,15 @@ class RenderedCircuit:
     texts: list[TextDetection]
 
 
-def _load_font(size: int = _FONT_SIZE) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
+def _load_font(
+    size: int = _FONT_SIZE,
+    font_path: Path | None = None,
+) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
+    if font_path is not None and Path(font_path).is_file():
+        try:
+            return ImageFont.truetype(str(font_path), size=size)
+        except OSError:
+            pass
     for candidate in _FONT_CANDIDATES:
         if candidate.exists():
             return ImageFont.truetype(str(candidate), size=size)
@@ -66,10 +88,11 @@ def _jitter_polyline(
     rng: random.Random,
     *,
     amplitude: float,
+    curve_amp: float = 0.0,
     step_px: float = 14.0,
 ) -> np.ndarray:
-    """Subdivide segments and apply bounded perpendicular hand-drawn jitter (endpoints fixed)."""
-    if amplitude <= 0.0 or len(pts) < 2:
+    """Subdivide segments with bounded perpendicular hand-drawn jitter/curve (endpoints fixed)."""
+    if (amplitude <= 0.0 and curve_amp <= 0.0) or len(pts) < 2:
         return np.array([(int(round(x)), int(round(y))) for x, y in pts], dtype=np.int32)
 
     out: list[tuple[int, int]] = [(int(round(pts[0][0])), int(round(pts[0][1])))]
@@ -82,9 +105,12 @@ def _jitter_polyline(
             continue
         nx, ny = -dy / seg_len, dx / seg_len
         n_steps = max(2, int(round(seg_len / step_px)))
+        bow = rng.uniform(-curve_amp, curve_amp) if curve_amp > 0.0 else 0.0
         for k in range(1, n_steps):
             t = k / n_steps
-            offset = rng.uniform(-amplitude, amplitude)
+            offset = (rng.uniform(-amplitude, amplitude) if amplitude > 0.0 else 0.0) + (
+                bow * math.sin(math.pi * t)
+            )
             px = x1 + dx * t + nx * offset
             py = y1 + dy * t + ny * offset
             out.append((int(round(px)), int(round(py))))
@@ -99,14 +125,16 @@ def _draw_polyline(
     *,
     thickness: int,
     jitter_amp: float,
+    ink_color: tuple[int, int, int] = _INK_COLOR,
+    curve_amp: float = 0.0,
     wire_mask: np.ndarray | None = None,
 ) -> None:
-    arr = _jitter_polyline(pts, rng, amplitude=jitter_amp)
+    arr = _jitter_polyline(pts, rng, amplitude=jitter_amp, curve_amp=curve_amp)
     cv2.polylines(
         canvas,
         [arr],
         isClosed=False,
-        color=_INK_COLOR,
+        color=ink_color,
         thickness=thickness,
         lineType=cv2.LINE_AA,
     )
@@ -159,6 +187,9 @@ def _draw_hop_arc(
     canvas: np.ndarray,
     wire_mask: np.ndarray,
     crossover: CrossoverSpec,
+    *,
+    ink_color: tuple[int, int, int] = _INK_COLOR,
+    thickness: int = _WIRE_THICKNESS,
 ) -> None:
     """Draw a semicircular hop-arc jumping over the vertical wire at ``crossover``."""
     angles = np.linspace(math.pi, 0.0, 21)
@@ -176,8 +207,8 @@ def _draw_hop_arc(
         canvas,
         [arc_pts],
         isClosed=False,
-        color=_INK_COLOR,
-        thickness=_WIRE_THICKNESS,
+        color=ink_color,
+        thickness=thickness,
         lineType=cv2.LINE_AA,
     )
     mask_u8 = np.zeros(wire_mask.shape, dtype=np.uint8)
@@ -186,7 +217,7 @@ def _draw_hop_arc(
         [arc_pts],
         isClosed=False,
         color=255,
-        thickness=_WIRE_THICKNESS,
+        thickness=thickness,
         lineType=cv2.LINE_8,
     )
     wire_mask |= mask_u8 > 0
@@ -202,7 +233,13 @@ def _local_to_world(
 
 
 def _draw_resistor(
-    canvas: np.ndarray, comp: ComponentSpec, rng: random.Random, jitter_amp: float
+    canvas: np.ndarray,
+    comp: ComponentSpec,
+    rng: random.Random,
+    jitter_amp: float,
+    *,
+    ink_color: tuple[int, int, int] = _INK_COLOR,
+    thickness: int = _SYMBOL_THICKNESS,
 ) -> None:
     cx, cy = float(comp.cx), float(comp.cy)
     orient = comp.orientation
@@ -211,15 +248,17 @@ def _draw_resistor(
             canvas,
             [_local_to_world(cx, cy, -36, 0, orient), _local_to_world(cx, cy, -24, 0, orient)],
             rng,
-            thickness=_SYMBOL_THICKNESS,
+            thickness=thickness,
             jitter_amp=jitter_amp * 0.4,
+            ink_color=ink_color,
         )
         _draw_polyline(
             canvas,
             [_local_to_world(cx, cy, 24, 0, orient), _local_to_world(cx, cy, 36, 0, orient)],
             rng,
-            thickness=_SYMBOL_THICKNESS,
+            thickness=thickness,
             jitter_amp=jitter_amp * 0.4,
+            ink_color=ink_color,
         )
         rect_pts = [
             _local_to_world(cx, cy, -24, -12, orient),
@@ -229,7 +268,12 @@ def _draw_resistor(
             _local_to_world(cx, cy, -24, -12, orient),
         ]
         _draw_polyline(
-            canvas, rect_pts, rng, thickness=_SYMBOL_THICKNESS, jitter_amp=jitter_amp * 0.4
+            canvas,
+            rect_pts,
+            rng,
+            thickness=thickness,
+            jitter_amp=jitter_amp * 0.4,
+            ink_color=ink_color,
         )
         return
 
@@ -242,11 +286,24 @@ def _draw_resistor(
         local_pts.append((u, v))
     local_pts.extend([(26, 0), (36, 0)])
     world_pts = [_local_to_world(cx, cy, u, v, orient) for u, v in local_pts]
-    _draw_polyline(canvas, world_pts, rng, thickness=_SYMBOL_THICKNESS, jitter_amp=jitter_amp * 0.4)
+    _draw_polyline(
+        canvas,
+        world_pts,
+        rng,
+        thickness=thickness,
+        jitter_amp=jitter_amp * 0.4,
+        ink_color=ink_color,
+    )
 
 
 def _draw_inductor(
-    canvas: np.ndarray, comp: ComponentSpec, rng: random.Random, jitter_amp: float
+    canvas: np.ndarray,
+    comp: ComponentSpec,
+    rng: random.Random,
+    jitter_amp: float,
+    *,
+    ink_color: tuple[int, int, int] = _INK_COLOR,
+    thickness: int = _SYMBOL_THICKNESS,
 ) -> None:
     cx, cy = float(comp.cx), float(comp.cy)
     orient = comp.orientation
@@ -261,11 +318,24 @@ def _draw_inductor(
             local_pts.append((float(u), float(v)))
     local_pts.append((36, 0))
     world_pts = [_local_to_world(cx, cy, u, v, orient) for u, v in local_pts]
-    _draw_polyline(canvas, world_pts, rng, thickness=_SYMBOL_THICKNESS, jitter_amp=jitter_amp * 0.3)
+    _draw_polyline(
+        canvas,
+        world_pts,
+        rng,
+        thickness=thickness,
+        jitter_amp=jitter_amp * 0.3,
+        ink_color=ink_color,
+    )
 
 
 def _draw_capacitor(
-    canvas: np.ndarray, comp: ComponentSpec, rng: random.Random, jitter_amp: float
+    canvas: np.ndarray,
+    comp: ComponentSpec,
+    rng: random.Random,
+    jitter_amp: float,
+    *,
+    ink_color: tuple[int, int, int] = _INK_COLOR,
+    thickness: int = _SYMBOL_THICKNESS,
 ) -> None:
     cx, cy = float(comp.cx), float(comp.cy)
     orient = comp.orientation
@@ -281,8 +351,9 @@ def _draw_capacitor(
             canvas,
             [_local_to_world(cx, cy, u, v, orient) for u, v in pts],
             rng,
-            thickness=_SYMBOL_THICKNESS,
+            thickness=thickness,
             jitter_amp=jitter_amp * 0.3,
+            ink_color=ink_color,
         )
 
 
@@ -294,6 +365,7 @@ def _draw_sine_wave(
     rng: random.Random,
     jitter_amp: float,
     thickness: int = 2,
+    ink_color: tuple[int, int, int] = _INK_COLOR,
 ) -> None:
     scx, scy = center
     pts = [
@@ -303,11 +375,19 @@ def _draw_sine_wave(
         )
         for t in np.linspace(0.0, 1.0, 19)
     ]
-    _draw_polyline(canvas, pts, rng, thickness=thickness, jitter_amp=jitter_amp * 0.25)
+    _draw_polyline(
+        canvas, pts, rng, thickness=thickness, jitter_amp=jitter_amp * 0.25, ink_color=ink_color
+    )
 
 
 def _draw_source(
-    canvas: np.ndarray, comp: ComponentSpec, rng: random.Random, jitter_amp: float
+    canvas: np.ndarray,
+    comp: ComponentSpec,
+    rng: random.Random,
+    jitter_amp: float,
+    *,
+    ink_color: tuple[int, int, int] = _INK_COLOR,
+    thickness: int = _SYMBOL_THICKNESS,
 ) -> None:
     cx, cy = float(comp.cx), float(comp.cy)
     orient = comp.orientation
@@ -319,18 +399,20 @@ def _draw_source(
             canvas,
             [_local_to_world(cx, cy, u, v, orient) for u, v in pts],
             rng,
-            thickness=_SYMBOL_THICKNESS,
+            thickness=thickness,
             jitter_amp=jitter_amp * 0.25,
+            ink_color=ink_color,
         )
     cv2.circle(
         canvas,
         (int(round(cx)), int(round(cy))),
         radius,
-        color=_INK_COLOR,
-        thickness=_SYMBOL_THICKNESS,
+        color=ink_color,
+        thickness=thickness,
         lineType=cv2.LINE_AA,
     )
 
+    inner_thick = max(2, thickness - 1)
     if comp.type == ComponentType.VDC:
         sign_dir = 1.0 if comp.flip_polarity else -1.0
         plus_c = _local_to_world(cx, cy, sign_dir * 8.0, 0.0, orient)
@@ -340,29 +422,36 @@ def _draw_source(
             canvas,
             (int(round(plus_c[0] - 5)), int(round(plus_c[1]))),
             (int(round(plus_c[0] + 5)), int(round(plus_c[1]))),
-            _INK_COLOR,
-            2,
+            ink_color,
+            inner_thick,
             cv2.LINE_AA,
         )
         cv2.line(
             canvas,
             (int(round(plus_c[0])), int(round(plus_c[1] - 5))),
             (int(round(plus_c[0])), int(round(plus_c[1] + 5))),
-            _INK_COLOR,
-            2,
+            ink_color,
+            inner_thick,
             cv2.LINE_AA,
         )
         cv2.line(
             canvas,
             (int(round(minus_c[0] - 5)), int(round(minus_c[1]))),
             (int(round(minus_c[0] + 5)), int(round(minus_c[1]))),
-            _INK_COLOR,
-            2,
+            ink_color,
+            inner_thick,
             cv2.LINE_AA,
         )
     elif comp.type == ComponentType.VAC:
         _draw_sine_wave(
-            canvas, (cx, cy), half_width=10.0, amplitude=6.5, rng=rng, jitter_amp=jitter_amp
+            canvas,
+            (cx, cy),
+            half_width=10.0,
+            amplitude=6.5,
+            rng=rng,
+            jitter_amp=jitter_amp,
+            thickness=inner_thick,
+            ink_color=ink_color,
         )
     elif comp.type in (ComponentType.IDC, ComponentType.IAC):
         # Arrow points from slot 0 (tail) toward slot 1 (head).
@@ -374,8 +463,8 @@ def _draw_source(
             canvas,
             (int(round(tail[0])), int(round(tail[1]))),
             (int(round(head[0])), int(round(head[1]))),
-            _INK_COLOR,
-            2,
+            ink_color,
+            inner_thick,
             cv2.LINE_AA,
         )
         dx = head[0] - tail[0]
@@ -391,7 +480,7 @@ def _draw_source(
             ],
             dtype=np.int32,
         )
-        cv2.fillConvexPoly(canvas, tri, _INK_COLOR, lineType=cv2.LINE_AA)
+        cv2.fillConvexPoly(canvas, tri, ink_color, lineType=cv2.LINE_AA)
         if comp.type == ComponentType.IAC:
             wave_c = _local_to_world(cx, cy, 0.0, 6.5, orient)
             _draw_sine_wave(
@@ -401,33 +490,50 @@ def _draw_source(
                 amplitude=3.0,
                 rng=rng,
                 jitter_amp=jitter_amp,
-                thickness=2,
+                thickness=inner_thick,
+                ink_color=ink_color,
             )
 
 
 def _draw_gnd(
-    canvas: np.ndarray, comp: ComponentSpec, rng: random.Random, jitter_amp: float
+    canvas: np.ndarray,
+    comp: ComponentSpec,
+    rng: random.Random,
+    jitter_amp: float,
+    *,
+    ink_color: tuple[int, int, int] = _INK_COLOR,
+    thickness: int = _SYMBOL_THICKNESS,
 ) -> None:
     cx, cy = float(comp.cx), float(comp.cy)
     stem = [(cx, cy), (cx, cy + 9.0)]
     tri = [(cx - 14.0, cy + 9.0), (cx + 14.0, cy + 9.0), (cx, cy + 25.0), (cx - 14.0, cy + 9.0)]
-    _draw_polyline(canvas, stem, rng, thickness=_SYMBOL_THICKNESS, jitter_amp=jitter_amp * 0.25)
-    _draw_polyline(canvas, tri, rng, thickness=_SYMBOL_THICKNESS, jitter_amp=jitter_amp * 0.25)
+    _draw_polyline(
+        canvas, stem, rng, thickness=thickness, jitter_amp=jitter_amp * 0.25, ink_color=ink_color
+    )
+    _draw_polyline(
+        canvas, tri, rng, thickness=thickness, jitter_amp=jitter_amp * 0.25, ink_color=ink_color
+    )
 
 
 def _draw_component_symbol(
-    canvas: np.ndarray, comp: ComponentSpec, rng: random.Random, jitter_amp: float
+    canvas: np.ndarray,
+    comp: ComponentSpec,
+    rng: random.Random,
+    jitter_amp: float,
+    *,
+    ink_color: tuple[int, int, int] = _INK_COLOR,
+    thickness: int = _SYMBOL_THICKNESS,
 ) -> None:
     if comp.type == ComponentType.RESISTOR:
-        _draw_resistor(canvas, comp, rng, jitter_amp)
+        _draw_resistor(canvas, comp, rng, jitter_amp, ink_color=ink_color, thickness=thickness)
     elif comp.type == ComponentType.INDUCTOR:
-        _draw_inductor(canvas, comp, rng, jitter_amp)
+        _draw_inductor(canvas, comp, rng, jitter_amp, ink_color=ink_color, thickness=thickness)
     elif comp.type == ComponentType.CAPACITOR:
-        _draw_capacitor(canvas, comp, rng, jitter_amp)
+        _draw_capacitor(canvas, comp, rng, jitter_amp, ink_color=ink_color, thickness=thickness)
     elif comp.type in (ComponentType.VDC, ComponentType.VAC, ComponentType.IDC, ComponentType.IAC):
-        _draw_source(canvas, comp, rng, jitter_amp)
+        _draw_source(canvas, comp, rng, jitter_amp, ink_color=ink_color, thickness=thickness)
     elif comp.type == ComponentType.GND:
-        _draw_gnd(canvas, comp, rng, jitter_amp)
+        _draw_gnd(canvas, comp, rng, jitter_amp, ink_color=ink_color, thickness=thickness)
 
 
 def _place_text_bbox(
@@ -468,6 +574,8 @@ def _render_labels(
     canvas: np.ndarray,
     instance: CircuitTemplateInstance,
     font: ImageFont.FreeTypeFont | ImageFont.ImageFont,
+    *,
+    ink_color: tuple[int, int, int] = _INK_COLOR,
 ) -> tuple[np.ndarray, list[TextDetection], list[RawDetection]]:
     pil_img = Image.fromarray(canvas)
     draw = ImageDraw.Draw(pil_img)
@@ -490,7 +598,7 @@ def _render_labels(
             tb = _place_text_bbox(comp_bbox, side, tw, th, instance.width, instance.height)
             draw_x = tb[0] + _TEXT_PAD_PX - glyph_box[0]
             draw_y = tb[1] + _TEXT_PAD_PX - glyph_box[1]
-            draw.text((draw_x, draw_y), label_text, fill=_INK_COLOR, font=font)
+            draw.text((draw_x, draw_y), label_text, fill=ink_color, font=font)
             texts.append(TextDetection(raw_text=label_text, bbox=tb, confidence=1.0))
             text_dets.append(
                 RawDetection(type=ComponentType.TEXT, bbox=tb, confidence=1.0, keypoints=[])
@@ -606,11 +714,26 @@ def render_template(
     rng: random.Random,
     *,
     degraded: bool = False,
+    style: RenderStyle | None = None,
 ) -> RenderedCircuit:
     """Rasterize a ``CircuitTemplateInstance`` into an RGB image, wire mask, and GT annotations."""
-    canvas = np.full((instance.height, instance.width, 3), _BG_COLOR, dtype=np.uint8)
+    active_style = style if style is not None else RenderStyle()
+    ink_color = active_style.ink_color
+    bg_color = active_style.bg_color
+    wire_thickness = max(1, int(active_style.wire_thickness))
+    symbol_thickness = max(1, int(active_style.symbol_thickness))
+    wire_curve_amp = max(0.0, float(active_style.wire_curve_amp))
+    jitter_amp = (
+        float(active_style.jitter_amp)
+        if active_style.jitter_amp is not None
+        else (1.1 if degraded else 0.0)
+    )
+
+    canvas = np.empty((instance.height, instance.width, 3), dtype=np.uint8)
+    canvas[:, :, 0] = bg_color[0]
+    canvas[:, :, 1] = bg_color[1]
+    canvas[:, :, 2] = bg_color[2]
     wire_mask = np.zeros((instance.height, instance.width), dtype=bool)
-    jitter_amp = 1.1 if degraded else 0.0
 
     # 1. Draw wires (carving horizontal hop-arc openings at hop_arc crossovers).
     hop_crossovers = [c for c in instance.crossovers if c.style == "hop_arc"]
@@ -622,17 +745,19 @@ def render_template(
                     canvas,
                     [seg_a, seg_b],
                     rng,
-                    thickness=_WIRE_THICKNESS,
+                    thickness=wire_thickness,
                     jitter_amp=jitter_amp,
+                    ink_color=ink_color,
+                    curve_amp=wire_curve_amp,
                     wire_mask=wire_mask,
                 )
     for xo in hop_crossovers:
-        _draw_hop_arc(canvas, wire_mask, xo)
+        _draw_hop_arc(canvas, wire_mask, xo, ink_color=ink_color, thickness=wire_thickness)
 
     # 2. Draw solder-dot junctions.
     for junc in instance.junctions:
         if junc.draw_dot:
-            cv2.circle(canvas, (junc.x, junc.y), _DOT_RADIUS, _INK_COLOR, -1, cv2.LINE_AA)
+            cv2.circle(canvas, (junc.x, junc.y), _DOT_RADIUS, ink_color, -1, cv2.LINE_AA)
             dot_u8 = np.zeros(wire_mask.shape, dtype=np.uint8)
             cv2.circle(dot_u8, (junc.x, junc.y), _DOT_RADIUS, 255, -1, cv2.LINE_8)
             wire_mask |= dot_u8 > 0
@@ -640,7 +765,14 @@ def render_template(
     # 3. Draw schematic symbols and build non-text detections.
     detections: list[RawDetection] = []
     for comp in instance.components:
-        _draw_component_symbol(canvas, comp, rng, jitter_amp)
+        _draw_component_symbol(
+            canvas,
+            comp,
+            rng,
+            jitter_amp,
+            ink_color=ink_color,
+            thickness=symbol_thickness,
+        )
         bbox, kps = component_bbox_and_ports(comp)
         detections.append(
             RawDetection(type=comp.type, bbox=bbox, confidence=1.0, keypoints=kps)
@@ -679,8 +811,8 @@ def render_template(
         )
 
     # 4. Draw Unicode-safe text labels and append matching ComponentType.TEXT detections.
-    font = _load_font(_FONT_SIZE)
-    canvas, texts, text_dets = _render_labels(canvas, instance, font)
+    font = _load_font(active_style.font_size, font_path=active_style.font_path)
+    canvas, texts, text_dets = _render_labels(canvas, instance, font, ink_color=ink_color)
     detections.extend(text_dets)
 
     # 5. Optional realistic camera/hand-drawn degradations.
@@ -697,4 +829,4 @@ def render_template(
     )
 
 
-__all__ = ["RenderedCircuit", "render_template"]
+__all__ = ["RenderStyle", "RenderedCircuit", "render_template"]

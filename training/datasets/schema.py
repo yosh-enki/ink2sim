@@ -24,10 +24,123 @@ from ink2sim.runtime.manifest import ENGINEERING_CHARSET
 
 SplitName = Literal["train", "val", "test"]
 ExternalDatasetName = Literal["cghd", "digitize_hcd", "circuit1k"]
+TaxonomyMode = Literal["canonical_12", "aux_17"]
 
 _VALID_SPLITS: tuple[SplitName, ...] = ("train", "val", "test")
 _SAFE_STEM_RE = re.compile(r"[^A-Za-z0-9._-]+")
 _ENGINEERING_CHARSET_SET: frozenset[str] = frozenset(ENGINEERING_CHARSET)
+
+AUX17_CLASS_NAMES: tuple[str, ...] = (
+    *(CLASS_ID_TO_TYPE[i].value for i in range(11)),
+    "diode",
+    "transistor",
+    "opamp_ic",
+    "switch_relay",
+    "meter_probe",
+    "other_unsupported",
+)
+AUX17_UNSUPPORTED_CLASS_IDS: tuple[int, ...] = (11, 12, 13, 14, 15, 16)
+AUX17_TO_CANONICAL_CLASS_ID: dict[int, int] = {
+    **{i: i for i in range(11)},
+    **{i: REGISTRY[ComponentType.UNSUPPORTED_SYMBOL].class_id for i in AUX17_UNSUPPORTED_CLASS_IDS},
+}
+
+_AUX17_DIODE_LABELS: frozenset[str] = frozenset(
+    {
+        "diode",
+        "diode.light_emitting",
+        "diode.thyrector",
+        "diode.zener",
+        "diode.schottky",
+        "diode.tunnel",
+        "diode.varactor",
+        "diode.photo",
+        "zener diode",
+        "zener_diode",
+        "led",
+        "thyristor",
+        "triac",
+        "diac",
+        "optocoupler",
+    }
+)
+_AUX17_TRANSISTOR_LABELS: frozenset[str] = frozenset(
+    {
+        "transistor",
+        "transistor.bjt",
+        "transistor.fet",
+        "transistor.photo",
+        "bjt",
+        "bjt_npn",
+        "bjt_pnp",
+        "mosfet",
+        "mosfet_n",
+        "mosfet_p",
+        "jfet",
+    }
+)
+_AUX17_OPAMP_IC_LABELS: frozenset[str] = frozenset(
+    {
+        "operational_amplifier",
+        "operational_amplifier.schmitt_trigger",
+        "opamp",
+        "op_amp",
+        "operational amplifier",
+        "integrated_circuit",
+        "integrated_circuit.ne555",
+        "integrated_circuit.voltage_regulator",
+        "and",
+        "or",
+        "not",
+        "nand",
+        "nor",
+        "xor",
+        "xnor",
+        "flipflop",
+        "multiplexer",
+        "delay",
+        "dac_adc",
+        "block",
+    }
+)
+_AUX17_SWITCH_RELAY_LABELS: frozenset[str] = frozenset(
+    {
+        "switch",
+        "relay",
+        "fuse",
+        "motor",
+        "transformer",
+        "inductor.coupled",
+        "magnetic_core",
+        "potentiometer",
+        "mechanical",
+    }
+)
+_AUX17_METER_PROBE_LABELS: frozenset[str] = frozenset(
+    {
+        "probe",
+        "probe.voltage",
+        "probe.current",
+        "voltmeter",
+        "ammeter",
+        "dependent voltage source",
+        "dependent_voltage_source",
+        "dependent current source",
+        "dependent_current_source",
+        "controlled source",
+        "controlled_source",
+        "v-dc (one port)",
+        "v_dc_(one_port)",
+        "v-dc (one-port)",
+        "v_dc_one_port",
+        "voltage.dc_ac",
+        "current.dc_ac",
+        "vss",
+        "vdd",
+        "vcc",
+        "source",
+    }
+)
 
 
 class DataLeakageError(RuntimeError):
@@ -54,6 +167,7 @@ class HarmonizedSample:
     ground_truth_ir: CircuitIR | None = None
     ground_truth_sim: SimulationResult | None = None
     caveats: list[str] = field(default_factory=list)
+    raw_detection_labels: list[str] | None = None
 
 
 # Explicit CGHD v15/v16 class map (59+ canonical DFKI dotted labels and common aliases).
@@ -287,6 +401,45 @@ def map_external_class(dataset_name: ExternalDatasetName, raw_label: str) -> Com
     return class_map.get(canonical, ComponentType.UNSUPPORTED_SYMBOL)
 
 
+def map_external_class_aux17(dataset_name: ExternalDatasetName, raw_label: str) -> int:
+    """Map an external dataset class string into the 17-class Track D4 auxiliary taxonomy.
+
+    Classes ``0..10`` match canonical ``REGISTRY`` IDs identically; ``UNSUPPORTED_SYMBOL``
+    splits into 6 fine-grained buckets (``11=diode``, ``12=transistor``, ``13=opamp_ic``,
+    ``14=switch_relay``, ``15=meter_probe``, ``16=other_unsupported``) that collapse back
+    to canonical class ``11`` at inference.
+    """
+    canon = map_external_class(dataset_name, raw_label)
+    if canon != ComponentType.UNSUPPORTED_SYMBOL:
+        return REGISTRY[canon].class_id
+
+    normalized = raw_label.strip().lower()
+    canonical = re.sub(r"[\s\-]+", "_", normalized)
+    candidates = (normalized, canonical)
+    if any(c in _AUX17_DIODE_LABELS or c.startswith("diode.") for c in candidates):
+        return 11
+    if any(
+        c in _AUX17_TRANSISTOR_LABELS
+        or c.startswith("transistor.")
+        or c.startswith("bjt")
+        or c.startswith("mosfet")
+        for c in candidates
+    ):
+        return 12
+    if any(
+        c in _AUX17_OPAMP_IC_LABELS
+        or c.startswith("operational_amplifier.")
+        or c.startswith("integrated_circuit.")
+        for c in candidates
+    ):
+        return 13
+    if any(c in _AUX17_SWITCH_RELAY_LABELS for c in candidates):
+        return 14
+    if any(c in _AUX17_METER_PROBE_LABELS or c.startswith("probe.") for c in candidates):
+        return 15
+    return 16
+
+
 def validate_drafter_disjoint(samples: Sequence[HarmonizedSample]) -> None:
     """Assert zero ``drafter_id`` or ``template_id`` overlap across train/val/test splits."""
     drafter_splits: dict[str, set[str]] = defaultdict(set)
@@ -359,12 +512,32 @@ def _relative_or_abs(target: Path, base_dir: Path) -> str:
         return str(resolved_target)
 
 
-def _format_yolo_pose_line(
+def _resolve_detection_class_id(
+    det: RawDetection,
+    *,
+    taxonomy_mode: TaxonomyMode,
+    dataset_name: str,
+    raw_label: str | None,
+) -> int:
+    if taxonomy_mode == "canonical_12":
+        return REGISTRY[det.type].class_id
+    if taxonomy_mode != "aux_17":
+        raise ValueError(
+            f"Unknown taxonomy_mode {taxonomy_mode!r}; expected 'canonical_12' or 'aux_17'."
+        )
+    if det.type != ComponentType.UNSUPPORTED_SYMBOL:
+        return REGISTRY[det.type].class_id
+    if raw_label is not None and dataset_name in _DATASET_CLASS_MAPS:
+        return map_external_class_aux17(dataset_name, raw_label)  # type: ignore[arg-type]
+    return 16
+
+
+def _format_yolo_detect_line(
     det: RawDetection,
     width: int,
     height: int,
     *,
-    has_keypoints: bool,
+    cls_id: int,
 ) -> str | None:
     w_f = float(width)
     h_f = float(height)
@@ -375,12 +548,28 @@ def _format_yolo_pose_line(
     if x2 <= x1 or y2 <= y1:
         return None
 
-    cls_id = REGISTRY[det.type].class_id
     cx = _clip01(((x1 + x2) * 0.5) / w_f)
     cy = _clip01(((y1 + y2) * 0.5) / h_f)
     bw = _clip01((x2 - x1) / w_f)
     bh = _clip01((y2 - y1) / h_f)
+    return f"{cls_id} {cx:.6f} {cy:.6f} {bw:.6f} {bh:.6f}"
 
+
+def _format_yolo_pose_line(
+    det: RawDetection,
+    width: int,
+    height: int,
+    *,
+    has_keypoints: bool,
+    cls_id: int | None = None,
+) -> str | None:
+    resolved_cls_id = REGISTRY[det.type].class_id if cls_id is None else int(cls_id)
+    box_part = _format_yolo_detect_line(det, width, height, cls_id=resolved_cls_id)
+    if box_part is None:
+        return None
+
+    w_f = float(width)
+    h_f = float(height)
     slots: list[tuple[float, float, int]] = []
     if has_keypoints:
         for kx, ky, vis in det.keypoints[:4]:
@@ -393,11 +582,20 @@ def _format_yolo_pose_line(
         slots.append((0.0, 0.0, 0))
 
     kp_tokens = " ".join(f"{kx:.6f} {ky:.6f} {v}" for kx, ky, v in slots)
-    return f"{cls_id} {cx:.6f} {cy:.6f} {bw:.6f} {bh:.6f} {kp_tokens}"
+    return f"{box_part} {kp_tokens}"
 
 
-def export_yolo_pose_dataset(samples: Sequence[HarmonizedSample], out_dir: Path) -> Path:
-    """Export harmonized samples to Ultralytics YOLO-Pose format (4 keypoint slots, 12 classes)."""
+def _export_yolo_dataset_impl(
+    samples: Sequence[HarmonizedSample],
+    out_dir: Path,
+    *,
+    include_keypoints: bool,
+    taxonomy_mode: TaxonomyMode,
+) -> Path:
+    if taxonomy_mode not in ("canonical_12", "aux_17"):
+        raise ValueError(
+            f"Unknown taxonomy_mode {taxonomy_mode!r}; expected 'canonical_12' or 'aux_17'."
+        )
     validate_drafter_disjoint(samples)
     out_path = Path(out_dir)
     present_splits = {s.split for s in samples}
@@ -426,9 +624,29 @@ def export_yolo_pose_dataset(samples: Sequence[HarmonizedSample], out_dir: Path)
         dst_img = out_path / "images" / sample.split / f"{stem}{ext}"
         _link_or_copy(sample.image_path, dst_img)
 
+        raw_labels = (
+            sample.raw_detection_labels
+            if (
+                sample.raw_detection_labels is not None
+                and len(sample.raw_detection_labels) == len(sample.detections)
+            )
+            else None
+        )
         lines: list[str] = []
-        for det in sample.detections:
-            line = _format_yolo_pose_line(det, width, height, has_keypoints=sample.has_keypoints)
+        for idx, det in enumerate(sample.detections):
+            raw_lbl = raw_labels[idx] if raw_labels is not None else None
+            cls_id = _resolve_detection_class_id(
+                det,
+                taxonomy_mode=taxonomy_mode,
+                dataset_name=sample.dataset_name,
+                raw_label=raw_lbl,
+            )
+            if include_keypoints:
+                line = _format_yolo_pose_line(
+                    det, width, height, has_keypoints=sample.has_keypoints, cls_id=cls_id
+                )
+            else:
+                line = _format_yolo_detect_line(det, width, height, cls_id=cls_id)
             if line is not None:
                 lines.append(line)
 
@@ -436,19 +654,55 @@ def export_yolo_pose_dataset(samples: Sequence[HarmonizedSample], out_dir: Path)
         content = "\n".join(lines) + ("\n" if lines else "")
         dst_lbl.write_text(content, encoding="utf-8")
 
+    names_map = (
+        {cid: CLASS_ID_TO_TYPE[cid].value for cid in range(12)}
+        if taxonomy_mode == "canonical_12"
+        else {cid: name for cid, name in enumerate(AUX17_CLASS_NAMES)}
+    )
     dataset_cfg: dict[str, Any] = {
         "path": str(out_path.resolve()),
         "train": "images/train",
         "val": "images/val",
-        "kpt_shape": [4, 3],
-        "names": {cid: CLASS_ID_TO_TYPE[cid].value for cid in range(12)},
     }
+    if include_keypoints:
+        dataset_cfg["kpt_shape"] = [4, 3]
+    dataset_cfg["names"] = names_map
     if "test" in present_splits:
         dataset_cfg["test"] = "images/test"
 
     yaml_path = out_path / "dataset.yaml"
     yaml_path.write_text(yaml.safe_dump(dataset_cfg, sort_keys=False), encoding="utf-8")
     return yaml_path
+
+
+def export_yolo_pose_dataset(
+    samples: Sequence[HarmonizedSample],
+    out_dir: Path,
+    *,
+    taxonomy_mode: TaxonomyMode = "canonical_12",
+) -> Path:
+    """Export harmonized samples to Ultralytics YOLO-Pose format (4 keypoint slots)."""
+    return _export_yolo_dataset_impl(
+        samples,
+        out_dir,
+        include_keypoints=True,
+        taxonomy_mode=taxonomy_mode,
+    )
+
+
+def export_yolo_detect_dataset(
+    samples: Sequence[HarmonizedSample],
+    out_dir: Path,
+    *,
+    taxonomy_mode: TaxonomyMode = "canonical_12",
+) -> Path:
+    """Export harmonized samples to standard 5-column YOLO/RT-DETR detection format."""
+    return _export_yolo_dataset_impl(
+        samples,
+        out_dir,
+        include_keypoints=False,
+        taxonomy_mode=taxonomy_mode,
+    )
 
 
 def export_unet_wire_dataset(samples: Sequence[HarmonizedSample], out_dir: Path) -> Path:
@@ -679,12 +933,18 @@ def export_eval_manifest(samples: Sequence[HarmonizedSample], out_dir: Path) -> 
 
 
 __all__ = [
+    "AUX17_CLASS_NAMES",
+    "AUX17_TO_CANONICAL_CLASS_ID",
+    "AUX17_UNSUPPORTED_CLASS_IDS",
     "DataLeakageError",
     "HarmonizedSample",
+    "TaxonomyMode",
     "export_eval_manifest",
     "export_ocr_crops_dataset",
     "export_unet_wire_dataset",
+    "export_yolo_detect_dataset",
     "export_yolo_pose_dataset",
     "map_external_class",
+    "map_external_class_aux17",
     "validate_drafter_disjoint",
 ]
