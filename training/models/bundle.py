@@ -16,6 +16,7 @@ from ink2sim.runtime.manifest import (
     ModelManifest,
     compute_sha256,
 )
+from ink2sim.stages.ocr.parseq_ocr import OcrCropPadMode
 
 DetectorFormat = Literal["end2end_pose", "raw_pose"]
 
@@ -90,6 +91,8 @@ def build_model_manifest(
     port_head_onnx: Path | None = None,
     bundle_version: str = "m2",
     detector_output_format: DetectorFormat = "end2end_pose",
+    ocr_crop_pad_mode: OcrCropPadMode = "stretch",
+    ocr_extra_metadata: dict[str, Any] | None = None,
     training_info: dict[str, Any] | None = None,
 ) -> Path:
     """Stage/verify ONNX models under ``models_dir`` and write validated ``manifest.yaml``."""
@@ -156,6 +159,14 @@ def build_model_manifest(
             "output_is_logits": True,
         },
     )
+    ocr_metadata: dict[str, Any] = {
+        "img_height": _int_dim(ocr_in, 2, 32),
+        "img_width": _int_dim(ocr_in, 3, 128),
+        "max_len": _int_dim(ocr_out, 1, 24),
+        "crop_pad_mode": ocr_crop_pad_mode,
+    }
+    if ocr_extra_metadata:
+        ocr_metadata.update(ocr_extra_metadata)
     ocr_spec = ModelArtifactSpec(
         filename=ocr_rel,
         sha256=compute_sha256(ocr_path),
@@ -163,11 +174,7 @@ def build_model_manifest(
         input_shape=ocr_in,
         version=bundle_version,
         license="Apache-2.0",
-        metadata={
-            "img_height": _int_dim(ocr_in, 2, 32),
-            "img_width": _int_dim(ocr_in, 3, 128),
-            "max_len": _int_dim(ocr_out, 1, 24),
-        },
+        metadata=ocr_metadata,
     )
 
     port_spec: ModelArtifactSpec | None = None

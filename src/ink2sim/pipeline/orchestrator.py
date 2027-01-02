@@ -254,6 +254,7 @@ class PipelineOrchestrator:
             charset=manifest.charset,
             img_height=ocr_meta.get("img_height", 32),
             img_width=ocr_meta.get("img_width", 128),
+            crop_pad_mode=ocr_meta.get("crop_pad_mode", "stretch"),
             decode_mode=cfg.ocr_decode_mode,
             beam_width=cfg.ocr_beam_width,
             grammar_bonus=cfg.ocr_grammar_bonus,

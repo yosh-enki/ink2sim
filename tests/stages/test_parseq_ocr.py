@@ -540,3 +540,73 @@ def test_parseq_ocr_adapter_grammar_beam_mode_and_validation() -> None:
         ParseqOcrAdapter(session=_FixedLogitSession(), beam_width=0)
     with pytest.raises(ValueError, match="grammar_bonus"):
         ParseqOcrAdapter(session=_FixedLogitSession(), grammar_bonus=-1.0)
+
+
+def test_preprocess_ocr_crop_aspect_pad_preserves_square_and_wide_geometry() -> None:
+    from ink2sim.stages.ocr import preprocess_ocr_crop
+
+    paper = np.array([230, 220, 200], dtype=np.uint8)
+
+    # Square crop (40x40) with dark stroke in its middle: aspect_pad must keep it in x in [0, 32)
+    # and fill the right padding [32, 128) with estimated paper color (NOT pure white 255).
+    sq = np.broadcast_to(paper, (40, 40, 3)).copy()
+    sq[10:30, 10:30] = (20, 20, 20)
+
+    chw_stretch = preprocess_ocr_crop(sq, img_height=32, img_width=128, pad_mode="stretch")
+    chw_aspect = preprocess_ocr_crop(sq, img_height=32, img_width=128, pad_mode="aspect_pad")
+
+    assert chw_stretch.shape == (3, 32, 128)
+    assert chw_aspect.shape == (3, 32, 128)
+    assert chw_aspect.dtype == np.float32
+
+    # Stretch smears dark ink past x=64; aspect_pad confines ink strictly to x < 32.
+    stretch_dark_cols = np.where(chw_stretch.mean(axis=0).min(axis=0) < 0.0)[0]
+    aspect_dark_cols = np.where(chw_aspect.mean(axis=0).min(axis=0) < 0.0)[0]
+    assert int(stretch_dark_cols.max()) > 80
+    assert int(aspect_dark_cols.max()) < 32
+
+    # Right padding region [40:] should match warm cream paper color (~230, 220, 200), not 255.
+    expected_norm = (paper.astype(np.float32) / 255.0 - 0.5) / 0.5
+    pad_region = chw_aspect[:, :, 40:]
+    for c in range(3):
+        assert float(np.median(pad_region[c])) == pytest.approx(float(expected_norm[c]), abs=0.05)
+
+    # Ultra-wide crop (20x200 -> 10:1 > 4:1): scales to width 128, height ~13, vertically centered.
+    wide = np.broadcast_to(paper, (20, 200, 3)).copy()
+    wide[6:14, 10:190] = (15, 15, 15)
+    chw_wide = preprocess_ocr_crop(wide, img_height=32, img_width=128, pad_mode="aspect_pad")
+    assert chw_wide.shape == (3, 32, 128)
+    wide_dark_rows = np.where(chw_wide.mean(axis=0).min(axis=1) < 0.0)[0]
+    assert int(wide_dark_rows.min()) >= 8
+    assert int(wide_dark_rows.max()) <= 24
+
+    with pytest.raises(ValueError, match="pad_mode"):
+        preprocess_ocr_crop(sq, pad_mode="unknown")  # type: ignore[arg-type]
+
+
+def test_parseq_ocr_adapter_crop_pad_mode_matches_canonical_preprocessor() -> None:
+    from ink2sim.stages.ocr import preprocess_ocr_crop
+
+    paper = (225, 220, 210)
+    rgb = np.full((120, 120, 3), paper, dtype=np.uint8)
+    cv2.rectangle(rgb, (30, 30), (62, 62), (15, 15, 15), thickness=3)
+
+    session = _ConstantTextSession([("R1", 8.0)])
+    adapter = ParseqOcrAdapter(
+        session=session,
+        crop_pad_ratio=0.0,
+        crop_pad_mode="aspect_pad",
+    )
+    assert adapter.crop_pad_mode == "aspect_pad"
+
+    res = adapter.recognize(
+        _make_normalized_image(rgb),
+        [RawDetection(type=ComponentType.TEXT, bbox=(20.0, 20.0, 72.0, 72.0))],
+    )
+    assert [t.raw_text for t in res.texts] == ["R1"]
+    expected = preprocess_ocr_crop(rgb[20:72, 20:72], pad_mode="aspect_pad")
+    # Candidate 0 is 0-deg orientation; must match canonical preprocess_ocr_crop bit-for-bit.
+    np.testing.assert_allclose(session.call_batches[0][0], expected, atol=1e-6)
+
+    with pytest.raises(ValueError, match="crop_pad_mode"):
+        ParseqOcrAdapter(session=session, crop_pad_mode="invalid")  # type: ignore[arg-type]

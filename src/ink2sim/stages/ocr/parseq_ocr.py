@@ -21,6 +21,73 @@ from ink2sim.stages.association.grammar import (
 )
 
 OcrDecodeMode = Literal["greedy", "grammar_beam"]
+OcrCropPadMode = Literal["stretch", "aspect_pad"]
+_VALID_CROP_PAD_MODES: frozenset[str] = frozenset({"stretch", "aspect_pad"})
+
+
+def estimate_crop_paper_color(rgb_u8: np.ndarray) -> np.ndarray:
+    """Estimate RGB paper background color from border pixels of a text crop."""
+    ch, cw = rgb_u8.shape[:2]
+    if ch <= 2 or cw <= 2:
+        border = rgb_u8.reshape(-1, 3)
+    else:
+        top = rgb_u8[0, :, :]
+        bottom = rgb_u8[-1, :, :]
+        left = rgb_u8[1:-1, 0, :]
+        right = rgb_u8[1:-1, -1, :]
+        border = np.concatenate([top, bottom, left, right], axis=0)
+    color = np.percentile(border, 90, axis=0)
+    return np.clip(np.rint(color), 0.0, 255.0).astype(np.uint8)
+
+
+def preprocess_ocr_crop(
+    rgb_u8: np.ndarray,
+    *,
+    img_height: int = 32,
+    img_width: int = 128,
+    pad_mode: OcrCropPadMode = "stretch",
+) -> np.ndarray:
+    """Resize/pad and normalize an RGB text crop into ``(3, H, W)`` float32 in ``[-1, 1]``.
+
+    Shared identically between training (``OcrCropsDataset``), evaluation, and
+    production (``ParseqOcrAdapter``) to guarantee zero train/inference skew.
+    """
+    if pad_mode not in _VALID_CROP_PAD_MODES:
+        raise ValueError(
+            f"Unsupported pad_mode {pad_mode!r}; expected one of {sorted(_VALID_CROP_PAD_MODES)}."
+        )
+    if not _is_valid_int(img_height) or int(img_height) <= 0:
+        raise ValueError(f"img_height must be a positive integer, got {img_height!r}.")
+    if not _is_valid_int(img_width) or int(img_width) <= 0:
+        raise ValueError(f"img_width must be a positive integer, got {img_width!r}.")
+
+    target_h = int(img_height)
+    target_w = int(img_width)
+    contig = np.ascontiguousarray(rgb_u8)
+    ch, cw = contig.shape[:2]
+
+    if pad_mode == "stretch":
+        interp = cv2.INTER_AREA if (ch > target_h and cw > target_w) else cv2.INTER_LINEAR
+        canvas = cv2.resize(contig, (target_w, target_h), interpolation=interp)
+    else:
+        paper = estimate_crop_paper_color(contig)
+        canvas = np.broadcast_to(paper, (target_h, target_w, 3)).copy()
+        scaled_w = max(1, int(round(cw * (target_h / float(ch)))))
+        if scaled_w <= target_w:
+            interp = cv2.INTER_AREA if ch > target_h else cv2.INTER_LINEAR
+            resized = cv2.resize(contig, (scaled_w, target_h), interpolation=interp)
+            canvas[:, :scaled_w, :] = resized
+        else:
+            scaled_h = max(1, min(target_h, int(round(ch * (target_w / float(cw))))))
+            interp = cv2.INTER_AREA if cw > target_w else cv2.INTER_LINEAR
+            resized = cv2.resize(contig, (target_w, scaled_h), interpolation=interp)
+            y0 = (target_h - scaled_h) // 2
+            canvas[y0 : y0 + scaled_h, :, :] = resized
+
+    normalized = (
+        canvas.astype(np.float32) / np.float32(255.0) - np.float32(0.5)
+    ) / np.float32(0.5)
+    return np.ascontiguousarray(np.transpose(normalized, (2, 0, 1)), dtype=np.float32)
 
 
 def _is_valid_int(value: object) -> bool:
@@ -275,6 +342,7 @@ class ParseqOcrAdapter:
         img_height: int = 32,
         img_width: int = 128,
         crop_pad_ratio: float = 0.10,
+        crop_pad_mode: OcrCropPadMode = "stretch",
         vertical_aspect_ratio: float = 1.2,
         near_square_low: float = 0.8,
         decode_mode: OcrDecodeMode = "greedy",
@@ -284,6 +352,11 @@ class ParseqOcrAdapter:
         if decode_mode not in ("greedy", "grammar_beam"):
             raise ValueError(
                 f"Unsupported decode_mode {decode_mode!r}; expected 'greedy' or 'grammar_beam'."
+            )
+        if crop_pad_mode not in _VALID_CROP_PAD_MODES:
+            raise ValueError(
+                f"Unsupported crop_pad_mode {crop_pad_mode!r}; "
+                f"expected one of {sorted(_VALID_CROP_PAD_MODES)}."
             )
         if not _is_valid_int(beam_width) or int(beam_width) <= 0:
             raise ValueError(f"beam_width must be a positive integer, got {beam_width!r}.")
@@ -329,6 +402,7 @@ class ParseqOcrAdapter:
         self.img_height = int(img_height)
         self.img_width = int(img_width)
         self.crop_pad_ratio = float(crop_pad_ratio)
+        self.crop_pad_mode: OcrCropPadMode = crop_pad_mode
         self.vertical_aspect_ratio = float(vertical_aspect_ratio)
         self.near_square_low = float(near_square_low)
         self.decode_mode: OcrDecodeMode = decode_mode
@@ -354,19 +428,12 @@ class ParseqOcrAdapter:
         self._input_name: str = inputs[0].name
 
     def _preprocess_crop(self, crop_rgb: np.ndarray) -> np.ndarray:
-        ch, cw = crop_rgb.shape[:2]
-        interp = (
-            cv2.INTER_AREA if (ch > self.img_height and cw > self.img_width) else cv2.INTER_LINEAR
+        return preprocess_ocr_crop(
+            crop_rgb,
+            img_height=self.img_height,
+            img_width=self.img_width,
+            pad_mode=self.crop_pad_mode,
         )
-        resized = cv2.resize(
-            np.ascontiguousarray(crop_rgb),
-            (self.img_width, self.img_height),
-            interpolation=interp,
-        )
-        normalized = (
-            resized.astype(np.float32) / np.float32(255.0) - np.float32(0.5)
-        ) / np.float32(0.5)
-        return np.transpose(normalized, (2, 0, 1))
 
     def recognize(
         self,
