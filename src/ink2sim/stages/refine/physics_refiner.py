@@ -6,6 +6,18 @@ evidence-bounded local probabilistic re-decoding with zero hallucination:
   unconnected pins and degree-1 wire stubs; accepts only paths whose mean bridged-gap
   probability meets ``r1_tau_path``, never self-shorts, and never crosses blocked
   component/crossover barriers).
+- R2: Component-Conditioned OCR Re-Decoding (triggered by ``MISSING_VALUE`` or
+  ``MISSING_AC_STIMULUS``; re-decodes saved PARSeq logits for nearby unresolved text
+  crops under component-type unit/AC grammar).
+- R3: ERC-Aware Duplicate Hypothesis Pruning (triggered when two simulatable
+  components overlap above ``r3_overlap_iou`` and at least one is implicated in
+  ``MISSING_VALUE``, ``SELF_SHORTED_COMPONENT``, or ``VOLTAGE_SOURCE_LOOP``; never
+  prunes ``unsupported_symbol`` and never prunes both boxes).
+- R4: Ambiguous Crossing Evidence Re-Check (triggered when ``AMBIGUOUS_CROSSING``
+  co-occurs with ``NO_DC_PATH_TO_GROUND`` or ``VOLTAGE_SOURCE_LOOP``; requires strong
+  localized circular solder-dot blob evidence distinct from thin/thick ``+`` wires
+  AND speculative ERC verification confirming the merge improves ERC without creating
+  a ``VOLTAGE_SOURCE_LOOP`` or ``SELF_SHORTED_COMPONENT``).
 """
 
 from __future__ import annotations
@@ -14,6 +26,7 @@ import heapq
 import math
 from collections import defaultdict
 
+import cv2
 import numpy as np
 
 from ink2sim.domain.ir import CircuitIR, ComponentNode, ErcReport, NetNode
@@ -38,6 +51,16 @@ _NEIGHBORS_8: tuple[tuple[int, int, float], ...] = (
     (1, 1, _SQRT2),
 )
 _PORT_UNBLOCK_RADIUS = 6
+_STRUCTURAL_TYPES: frozenset[ComponentType] = frozenset(
+    {ComponentType.TEXT, ComponentType.JUNCTION, ComponentType.CROSSOVER}
+)
+_R3_TRIGGER_CODES: frozenset[str] = frozenset(
+    {"MISSING_VALUE", "SELF_SHORTED_COMPONENT", "VOLTAGE_SOURCE_LOOP"}
+)
+_R4_TRIGGER_CODES: frozenset[str] = frozenset({"NO_DC_PATH_TO_GROUND", "VOLTAGE_SOURCE_LOOP"})
+_R4_COLLAR_PX = 6
+_R4_BULGE_RATIO = 1.60
+_R4_MIN_DOT_INSCRIBED_R = 3.5
 
 
 def _is_finite_prob(value: object) -> bool:
@@ -303,6 +326,173 @@ def _bbox_center(bbox: tuple[float, float, float, float]) -> tuple[float, float]
     return (bbox[0] + bbox[2]) * 0.5, (bbox[1] + bbox[3]) * 0.5
 
 
+def _bbox_iou(
+    box_a: tuple[float, float, float, float],
+    box_b: tuple[float, float, float, float],
+) -> float:
+    ax1, ay1 = min(box_a[0], box_a[2]), min(box_a[1], box_a[3])
+    ax2, ay2 = max(box_a[0], box_a[2]), max(box_a[1], box_a[3])
+    bx1, by1 = min(box_b[0], box_b[2]), min(box_b[1], box_b[3])
+    bx2, by2 = max(box_b[0], box_b[2]), max(box_b[1], box_b[3])
+    inter_w = max(0.0, min(ax2, bx2) - max(ax1, bx1))
+    inter_h = max(0.0, min(ay2, by2) - max(ay1, by1))
+    inter = inter_w * inter_h
+    if inter <= 0.0:
+        return 0.0
+    area_a = max(0.0, ax2 - ax1) * max(0.0, ay2 - ay1)
+    area_b = max(0.0, bx2 - bx1) * max(0.0, by2 - by1)
+    union = area_a + area_b - inter
+    return float(inter / union) if union > 0.0 else 0.0
+
+
+def _r3_joint_support(
+    comp: ComponentNode,
+    diag_codes_by_comp: dict[str, set[str]],
+) -> float:
+    """Compute evidence-based joint support combining params, clean pins, and det conf."""
+    codes = diag_codes_by_comp.get(comp.id, set())
+    has_valid_param = (
+        1.0
+        if (
+            comp.type == ComponentType.GND
+            or ("MISSING_VALUE" not in codes and "INVALID_VALUE" not in codes)
+        )
+        else 0.0
+    )
+    expected_slots = REGISTRY[comp.type].pin_slots
+    if "SELF_SHORTED_COMPONENT" in codes:
+        clean_pins = 0.0
+    elif expected_slots:
+        bound_count = sum(
+            1 for pin in comp.pins if pin.net_id is not None and pin.net_id.strip() != ""
+        )
+        clean_pins = min(1.0, bound_count / float(len(expected_slots)))
+    else:
+        clean_pins = 1.0
+    no_dangling = 0.0 if "DANGLING_PIN" in codes else 1.0
+    raw_conf = comp.sketch_geometry.confidence if comp.sketch_geometry is not None else 0.0
+    det_conf = max(0.0, min(1.0, float(raw_conf))) if math.isfinite(raw_conf) else 0.0
+    return 2.0 * has_valid_param + 1.0 * clean_pins + 0.5 * no_dangling + 1.0 * det_conf
+
+
+def _has_solder_dot_evidence(
+    bbox: tuple[float, float, float, float],
+    *,
+    unet_prob: np.ndarray | None,
+    gray_u8: np.ndarray | None,
+    dot_prob_threshold: float,
+    dot_fill_ratio: float,
+) -> bool:
+    """Return True iff localized ink inside ``bbox`` shows a filled circular solder dot.
+
+    Combines central disk fill ratio with a rotation-invariant Euclidean distance-transform
+    bulge test (``center_r >= max(3.5, 1.60 * wire_r)``) so pure ``+`` / ``x`` intersections
+    of arbitrary stroke width (whose theoretical center/wire ratio is ``sqrt(2) ~= 1.414``)
+    never trigger false merges.
+    """
+    src = unet_prob if (unet_prob is not None and unet_prob.ndim == 2) else None
+    use_gray = src is None and gray_u8 is not None and gray_u8.ndim == 2
+    if src is None and not use_gray:
+        return False
+
+    ref_arr = src if src is not None else gray_u8
+    assert ref_arr is not None
+    h, w = ref_arr.shape
+    bx1 = max(0, min(w, int(math.floor(min(bbox[0], bbox[2])))))
+    by1 = max(0, min(h, int(math.floor(min(bbox[1], bbox[3])))))
+    bx2 = max(0, min(w, int(math.ceil(max(bbox[0], bbox[2])))))
+    by2 = max(0, min(h, int(math.ceil(max(bbox[1], bbox[3])))))
+    bw = bx2 - bx1
+    bh = by2 - by1
+    if bw < 6 or bh < 6:
+        return False
+
+    pad = 4
+    py1, py2 = max(0, by1 - pad), min(h, by2 + pad)
+    px1, px2 = max(0, bx1 - pad), min(w, bx2 + pad)
+    if src is not None:
+        roi_ink = np.ascontiguousarray(src[py1:py2, px1:px2] >= dot_prob_threshold, dtype=bool)
+    else:
+        assert gray_u8 is not None
+        gray_patch = gray_u8[py1:py2, px1:px2].astype(np.float32)
+        bg_level = float(np.percentile(gray_patch, 80))
+        ink_min = float(gray_patch.min())
+        if bg_level - ink_min < 25.0:
+            return False
+        ink_thr = bg_level - max(25.0, 0.45 * (bg_level - ink_min))
+        roi_ink = np.ascontiguousarray(gray_patch <= ink_thr, dtype=bool)
+
+    if not np.any(roi_ink):
+        return False
+
+    cx = (bx1 + bx2) * 0.5 - float(px1)
+    cy = (by1 + by2) * 0.5 - float(py1)
+    r_dot = max(4, min(8, int(round(0.30 * float(min(bw, bh))))))
+
+    ph, pw = roi_ink.shape
+    yy, xx = np.ogrid[:ph, :pw]
+    dist2 = (xx - cx) ** 2 + (yy - cy) ** 2
+    core_mask = dist2 <= float(r_dot * r_dot)
+    if not np.any(core_mask):
+        return False
+
+    fill_ratio = float(roi_ink[core_mask].mean())
+    if fill_ratio < dot_fill_ratio:
+        return False
+
+    dist_map = cv2.distanceTransform(roi_ink.astype(np.uint8), cv2.DIST_L2, 5)
+    center_max_r = float(dist_map[core_mask].max())
+
+    outer_r = float(r_dot + 2)
+    outer_ink = roi_ink & (dist2 > outer_r * outer_r)
+    collar_wire_r = float(np.percentile(dist_map[outer_ink], 90)) if np.any(outer_ink) else 1.5
+    return center_max_r >= max(_R4_MIN_DOT_INSCRIBED_R, _R4_BULGE_RATIO * collar_wire_r)
+
+
+def _extract_crossing_exit_nets(
+    cc_labels: np.ndarray,
+    cc_id_to_net_id: dict[int, str],
+    bbox: tuple[float, float, float, float],
+    collar_px: int = _R4_COLLAR_PX,
+) -> list[str]:
+    """Return sorted distinct net IDs exiting the collar band around ``bbox`` (``'0'`` first)."""
+    h, w = cc_labels.shape
+    bx1 = max(0, min(w, int(math.floor(min(bbox[0], bbox[2])))))
+    by1 = max(0, min(h, int(math.floor(min(bbox[1], bbox[3])))))
+    bx2 = max(0, min(w, int(math.ceil(max(bbox[0], bbox[2])))))
+    by2 = max(0, min(h, int(math.ceil(max(bbox[1], bbox[3])))))
+    if bx2 <= bx1 or by2 <= by1:
+        return []
+
+    cx1 = max(0, bx1 - collar_px)
+    cy1 = max(0, by1 - collar_px)
+    cx2 = min(w, bx2 + collar_px)
+    cy2 = min(h, by2 + collar_px)
+    patch = np.array(cc_labels[cy1:cy2, cx1:cx2], copy=True)
+    patch[by1 - cy1 : by2 - cy1, bx1 - cx1 : bx2 - cx1] = 0
+
+    found: set[str] = set()
+    for cid in np.unique(patch):
+        ic = int(cid)
+        if ic <= 0:
+            continue
+        nid = cc_id_to_net_id.get(ic)
+        if nid is not None and nid.strip() != "":
+            found.add(nid)
+    return sorted(found, key=lambda nid: (0 if nid == "0" else 1, nid))
+
+
+def _erc_r4_counts(report: ErcReport) -> tuple[int, int, int, int]:
+    """Return ``(vloop_count, self_short_count, trigger_err_count, total_err_count)``."""
+    vloop = sum(1 for d in report.diagnostics if d.code == "VOLTAGE_SOURCE_LOOP")
+    self_short = sum(1 for d in report.diagnostics if d.code == "SELF_SHORTED_COMPONENT")
+    trigger_err = sum(
+        1 for d in report.diagnostics if d.severity == "error" and d.code in _R4_TRIGGER_CODES
+    )
+    total_err = sum(1 for d in report.diagnostics if d.severity == "error")
+    return vloop, self_short, trigger_err, total_err
+
+
 def _r2_within_proximity(
     comp_bbox: tuple[float, float, float, float],
     text_bbox: tuple[float, float, float, float],
@@ -328,6 +518,11 @@ class PhysicsGuidedRefiner:
         enable_r2_conditioned_ocr: bool = False,
         r2_beam_width: int = 15,
         r2_grammar_bonus: float = 2.0,
+        enable_r3_duplicate_prune: bool = False,
+        r3_overlap_iou: float = 0.45,
+        enable_r4_crossing_recheck: bool = False,
+        r4_dot_prob_threshold: float = 0.70,
+        r4_dot_fill_ratio: float = 0.55,
     ) -> None:
         if not isinstance(enable_r1_dangling_trace, bool):
             raise ValueError(
@@ -351,12 +546,38 @@ class PhysicsGuidedRefiner:
             raise ValueError(
                 f"r2_grammar_bonus must be a finite non-negative number, got {r2_grammar_bonus!r}."
             )
+        if not isinstance(enable_r3_duplicate_prune, bool):
+            raise ValueError(
+                f"enable_r3_duplicate_prune must be a bool, got {enable_r3_duplicate_prune!r}."
+            )
+        if not _is_finite_prob(r3_overlap_iou):
+            raise ValueError(
+                f"r3_overlap_iou must be a finite number in [0, 1], got {r3_overlap_iou!r}."
+            )
+        if not isinstance(enable_r4_crossing_recheck, bool):
+            raise ValueError(
+                f"enable_r4_crossing_recheck must be a bool, got {enable_r4_crossing_recheck!r}."
+            )
+        if not _is_finite_prob(r4_dot_prob_threshold):
+            raise ValueError(
+                "r4_dot_prob_threshold must be a finite number in [0, 1], "
+                f"got {r4_dot_prob_threshold!r}."
+            )
+        if not _is_finite_prob(r4_dot_fill_ratio):
+            raise ValueError(
+                f"r4_dot_fill_ratio must be a finite number in [0, 1], got {r4_dot_fill_ratio!r}."
+            )
         self.enable_r1_dangling_trace = enable_r1_dangling_trace
         self.r1_tau_path = float(r1_tau_path)
         self.r1_max_radius_px = int(r1_max_radius_px)
         self.enable_r2_conditioned_ocr = enable_r2_conditioned_ocr
         self.r2_beam_width = int(r2_beam_width)
         self.r2_grammar_bonus = float(r2_grammar_bonus)
+        self.enable_r3_duplicate_prune = enable_r3_duplicate_prune
+        self.r3_overlap_iou = float(r3_overlap_iou)
+        self.enable_r4_crossing_recheck = enable_r4_crossing_recheck
+        self.r4_dot_prob_threshold = float(r4_dot_prob_threshold)
+        self.r4_dot_fill_ratio = float(r4_dot_fill_ratio)
 
     def refine(
         self,
@@ -364,30 +585,66 @@ class PhysicsGuidedRefiner:
         context: RefinementContext | None = None,
     ) -> CircuitIR:
         """Run enabled ERC-triggered refinements using read-only perception evidence."""
-        if not (self.enable_r1_dangling_trace or self.enable_r2_conditioned_ocr):
+        if not (
+            self.enable_r1_dangling_trace
+            or self.enable_r2_conditioned_ocr
+            or self.enable_r3_duplicate_prune
+            or self.enable_r4_crossing_recheck
+        ):
             return circuit_ir
         if context is None or context.erc_validator is None:
             return circuit_ir
 
-        _, initial_erc = context.erc_validator.validate(
+        _, current_erc = context.erc_validator.validate(
             circuit_ir,
             analysis_mode=context.analysis_mode,
             bleed_floating_ac=context.bleed_floating_ac,
         )
-        if initial_erc.passed:
+        r3_triggered = self.enable_r3_duplicate_prune and any(
+            (d.severity == "error" or d.code == "SELF_SHORTED_COMPONENT")
+            and d.code in _R3_TRIGGER_CODES
+            for d in current_erc.diagnostics
+        )
+        if current_erc.passed and not r3_triggered:
             return circuit_ir
 
         ir = circuit_ir.model_copy(deep=True)
+        cc_id_to_net_id = dict(context.cc_id_to_net_id)
+
+        if r3_triggered and self._apply_r3_duplicate_prune(ir, current_erc):
+            _, current_erc = context.erc_validator.validate(
+                ir,
+                analysis_mode=context.analysis_mode,
+                bleed_floating_ac=context.bleed_floating_ac,
+            )
+            if current_erc.passed:
+                return ir
+
         if self.enable_r1_dangling_trace and any(
-            d.severity == "error" and d.code == "DANGLING_PIN" for d in initial_erc.diagnostics
+            d.severity == "error" and d.code == "DANGLING_PIN" for d in current_erc.diagnostics
         ):
-            self._apply_r1_dangling_trace(ir, initial_erc, context)
+            self._apply_r1_dangling_trace(ir, current_erc, context, cc_id_to_net_id)
+
+        if self.enable_r4_crossing_recheck and any(
+            d.code == "AMBIGUOUS_CROSSING" and d.bbox is not None for d in ir.diagnostics
+        ):
+            if self.enable_r1_dangling_trace:
+                _, current_erc = context.erc_validator.validate(
+                    ir,
+                    analysis_mode=context.analysis_mode,
+                    bleed_floating_ac=context.bleed_floating_ac,
+                )
+            if any(
+                d.severity == "error" and d.code in _R4_TRIGGER_CODES
+                for d in current_erc.diagnostics
+            ):
+                self._apply_r4_crossing_recheck(ir, current_erc, context, cc_id_to_net_id)
 
         if self.enable_r2_conditioned_ocr and any(
             d.severity == "error" and d.code in ("MISSING_VALUE", "MISSING_AC_STIMULUS")
-            for d in initial_erc.diagnostics
+            for d in current_erc.diagnostics
         ):
-            self._apply_r2_conditioned_ocr(ir, initial_erc, context)
+            self._apply_r2_conditioned_ocr(ir, current_erc, context)
 
         return ir
 
@@ -396,6 +653,7 @@ class PhysicsGuidedRefiner:
         ir: CircuitIR,
         erc_report: ErcReport,
         context: RefinementContext,
+        cc_id_to_net_id: dict[int, str],
     ) -> None:
         prob_map = context.unet_prob
         cc_labels = context.wire_cc_labels
@@ -405,7 +663,6 @@ class PhysicsGuidedRefiner:
             return
 
         h, w = prob_map.shape
-        cc_id_to_net_id = dict(context.cc_id_to_net_id)
         comp_by_id = {c.id: c for c in ir.components}
 
         # Pass 1: Unconnected pins (pin.net_id is None) first so they can attach to
@@ -606,4 +863,156 @@ class PhysicsGuidedRefiner:
         if consumed_ut:
             ir.unresolved_texts = [
                 ut for idx, ut in enumerate(ir.unresolved_texts) if idx not in consumed_ut
+            ]
+
+    def _apply_r3_duplicate_prune(
+        self,
+        ir: CircuitIR,
+        erc_report: ErcReport,
+    ) -> bool:
+        """Prune lower-support overlapping ghost boxes implicated in R3 ERC triggers."""
+        trigger_comp_ids: set[str] = set()
+        diag_codes_by_comp: dict[str, set[str]] = defaultdict(set)
+        for diag in erc_report.diagnostics:
+            for cid in diag.component_ids:
+                diag_codes_by_comp[cid].add(diag.code)
+                if (
+                    diag.severity == "error" or diag.code == "SELF_SHORTED_COMPONENT"
+                ) and diag.code in _R3_TRIGGER_CODES:
+                    trigger_comp_ids.add(cid)
+
+        if not trigger_comp_ids:
+            return False
+
+        # Eligible simulatable components only; NEVER include unsupported_symbol (Refusal-Safe).
+        eligible: list[int] = [
+            idx
+            for idx, comp in enumerate(ir.components)
+            if comp.sketch_geometry is not None
+            and comp.type not in _STRUCTURAL_TYPES
+            and comp.type != ComponentType.UNSUPPORTED_SYMBOL
+        ]
+        if len(eligible) < 2:
+            return False
+
+        candidate_pairs: list[tuple[float, int, int]] = []
+        for pos_a in range(len(eligible)):
+            idx_a = eligible[pos_a]
+            comp_a = ir.components[idx_a]
+            assert comp_a.sketch_geometry is not None
+            for pos_b in range(pos_a + 1, len(eligible)):
+                idx_b = eligible[pos_b]
+                comp_b = ir.components[idx_b]
+                assert comp_b.sketch_geometry is not None
+                if comp_a.id not in trigger_comp_ids and comp_b.id not in trigger_comp_ids:
+                    continue
+                iou = _bbox_iou(comp_a.sketch_geometry.bbox, comp_b.sketch_geometry.bbox)
+                if iou >= self.r3_overlap_iou:
+                    candidate_pairs.append((iou, idx_a, idx_b))
+
+        if not candidate_pairs:
+            return False
+
+        candidate_pairs.sort(key=lambda item: (-item[0], item[1], item[2]))
+        pruned_indices: set[int] = set()
+        for _, idx_a, idx_b in candidate_pairs:
+            if idx_a in pruned_indices or idx_b in pruned_indices:
+                continue
+            comp_a = ir.components[idx_a]
+            comp_b = ir.components[idx_b]
+            score_a = _r3_joint_support(comp_a, diag_codes_by_comp)
+            score_b = _r3_joint_support(comp_b, diag_codes_by_comp)
+            if (score_a, -idx_a) < (score_b, -idx_b):
+                pruned_indices.add(idx_a)
+            else:
+                pruned_indices.add(idx_b)
+
+        if not pruned_indices:
+            return False
+
+        pruned_net_refs: set[str] = {
+            pin.net_id
+            for idx in pruned_indices
+            for pin in ir.components[idx].pins
+            if pin.net_id is not None and pin.net_id.strip() != ""
+        }
+        ir.components = [
+            comp for idx, comp in enumerate(ir.components) if idx not in pruned_indices
+        ]
+        surviving_net_refs: set[str] = {
+            pin.net_id
+            for comp in ir.components
+            for pin in comp.pins
+            if pin.net_id is not None and pin.net_id.strip() != ""
+        }
+        orphaned_nets = pruned_net_refs - surviving_net_refs
+        if orphaned_nets:
+            ir.nets = [n for n in ir.nets if n.id not in orphaned_nets or n.is_ground]
+        return True
+
+    def _apply_r4_crossing_recheck(
+        self,
+        ir: CircuitIR,
+        erc_report: ErcReport,
+        context: RefinementContext,
+        cc_id_to_net_id: dict[int, str],
+    ) -> None:
+        """Promote AMBIGUOUS_CROSSING -> junction only with solder-dot evidence + safe ERC gain."""
+        cc_labels = context.wire_cc_labels
+        if cc_labels is None or cc_labels.ndim != 2 or context.erc_validator is None:
+            return
+
+        current_erc = erc_report
+        resolved_bboxes: set[tuple[float, float, float, float]] = set()
+        for diag in list(ir.diagnostics):
+            if diag.code != "AMBIGUOUS_CROSSING" or diag.bbox is None:
+                continue
+            cur_vloop, cur_self_short, cur_trigger_err, cur_total_err = _erc_r4_counts(current_erc)
+            if cur_trigger_err == 0:
+                break
+            if not _has_solder_dot_evidence(
+                diag.bbox,
+                unet_prob=context.unet_prob,
+                gray_u8=context.gray_u8,
+                dot_prob_threshold=self.r4_dot_prob_threshold,
+                dot_fill_ratio=self.r4_dot_fill_ratio,
+            ):
+                continue
+
+            exit_nets = _extract_crossing_exit_nets(cc_labels, cc_id_to_net_id, diag.bbox)
+            if len(exit_nets) < 2:
+                continue
+
+            # Speculative trial merge + ERC safety verification before committing.
+            trial_ir = ir.model_copy(deep=True)
+            trial_cc_map = dict(cc_id_to_net_id)
+            target_net = exit_nets[0]
+            for other_net in exit_nets[1:]:
+                target_net = _merge_nets_in_ir(trial_ir, other_net, target_net, trial_cc_map)
+
+            _, trial_erc = context.erc_validator.validate(
+                trial_ir,
+                analysis_mode=context.analysis_mode,
+                bleed_floating_ac=context.bleed_floating_ac,
+            )
+            trial_vloop, trial_self_short, trial_trigger_err, trial_total_err = _erc_r4_counts(
+                trial_erc
+            )
+            if (
+                trial_vloop <= cur_vloop
+                and trial_self_short <= cur_self_short
+                and trial_trigger_err < cur_trigger_err
+                and trial_total_err < cur_total_err
+            ):
+                live_target = exit_nets[0]
+                for other_net in exit_nets[1:]:
+                    live_target = _merge_nets_in_ir(ir, other_net, live_target, cc_id_to_net_id)
+                resolved_bboxes.add(diag.bbox)
+                current_erc = trial_erc
+
+        if resolved_bboxes:
+            ir.diagnostics = [
+                d
+                for d in ir.diagnostics
+                if not (d.code == "AMBIGUOUS_CROSSING" and d.bbox in resolved_bboxes)
             ]

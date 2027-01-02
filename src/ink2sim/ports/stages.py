@@ -58,6 +58,7 @@ class RefinementContext:
     """Read-only perception evidence passed to physics-guided ERC-in-the-loop refiners."""
 
     unet_prob: np.ndarray | None = None
+    gray_u8: np.ndarray | None = None
     wire_cc_labels: np.ndarray | None = None
     cc_id_to_net_id: dict[int, str] = field(default_factory=dict)
     blocked_mask: np.ndarray | None = None

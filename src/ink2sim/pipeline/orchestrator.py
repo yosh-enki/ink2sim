@@ -90,7 +90,12 @@ def _apply_text_to_component(comp: ComponentNode, txt: TextDetection) -> bool:
 
 
 def _build_refiner(cfg: PipelineConfig) -> RefinerPort:
-    if cfg.refiner_r1_dangling_trace or cfg.refiner_r2_conditioned_ocr:
+    if (
+        cfg.refiner_r1_dangling_trace
+        or cfg.refiner_r2_conditioned_ocr
+        or cfg.refiner_r3_duplicate_prune
+        or cfg.refiner_r4_crossing_recheck
+    ):
         return PhysicsGuidedRefiner(
             enable_r1_dangling_trace=cfg.refiner_r1_dangling_trace,
             r1_tau_path=cfg.refiner_r1_tau_path,
@@ -98,6 +103,11 @@ def _build_refiner(cfg: PipelineConfig) -> RefinerPort:
             enable_r2_conditioned_ocr=cfg.refiner_r2_conditioned_ocr,
             r2_beam_width=cfg.refiner_r2_beam_width,
             r2_grammar_bonus=cfg.refiner_r2_grammar_bonus,
+            enable_r3_duplicate_prune=cfg.refiner_r3_duplicate_prune,
+            r3_overlap_iou=cfg.refiner_r3_overlap_iou,
+            enable_r4_crossing_recheck=cfg.refiner_r4_crossing_recheck,
+            r4_dot_prob_threshold=cfg.refiner_r4_dot_prob_threshold,
+            r4_dot_fill_ratio=cfg.refiner_r4_dot_fill_ratio,
         )
     return NoOpRefiner()
 
@@ -412,6 +422,7 @@ class PipelineOrchestrator:
         effective_bleed = (
             self.config.bleed_floating_ac if bleed_floating_ac is None else bleed_floating_ac
         )
+        orig_comp_id_by_idx = {idx: comp.id for idx, comp in enumerate(ir.components)}
         t0 = time.perf_counter()
         if isinstance(self.refiner, NoOpRefiner):
             ir = self.refiner.refine(ir)
@@ -425,6 +436,7 @@ class PipelineOrchestrator:
                     ocr_logits_by_bbox[txt.bbox] = ocr_res.logits_by_text_idx[t_idx]
             refine_ctx = RefinementContext(
                 unet_prob=unet_prob,
+                gray_u8=norm.gray_u8,
                 wire_cc_labels=getattr(self.topology_builder, "last_cc_labels", None),
                 cc_id_to_net_id=dict(
                     getattr(self.topology_builder, "last_cc_id_to_net_id", {})
@@ -442,6 +454,13 @@ class PipelineOrchestrator:
                 ir = self.refiner.refine(ir, context=refine_ctx)
             except TypeError:
                 ir = self.refiner.refine(ir)
+        if applied_by_idx:
+            new_idx_by_id = {comp.id: idx for idx, comp in enumerate(ir.components)}
+            applied_by_idx = {
+                new_idx_by_id[orig_comp_id_by_idx[old_idx]]: txts
+                for old_idx, txts in applied_by_idx.items()
+                if orig_comp_id_by_idx.get(old_idx) in new_idx_by_id
+            }
         timings_ms["refine"] = _elapsed_ms(t0)
 
         t0 = time.perf_counter()

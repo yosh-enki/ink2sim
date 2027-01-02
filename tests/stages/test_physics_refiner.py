@@ -10,6 +10,7 @@ from ink2sim.domain.ir import (
     CircuitIR,
     ComponentNode,
     ComponentParams,
+    ErcDiagnostic,
     NetNode,
     PinBinding,
     SchematicPlacement,
@@ -613,3 +614,621 @@ def test_pipeline_config_validates_r2_refiner_parameters() -> None:
         PipelineConfig(refiner_r2_beam_width=0)
     with pytest.raises(ValueError):
         PipelineConfig(refiner_r2_grammar_bonus=-0.5)
+
+
+def test_r3_prunes_lower_support_overlapping_ghost_with_missing_value() -> None:
+    """R3 prunes a lower-support overlapping ghost box implicated in MISSING_VALUE."""
+    real_r1 = _make_resistor("R1", "N1", "0", (100, 50, 160, 90), [(100, 70), (160, 70)], 1000.0)
+    assert real_r1.sketch_geometry is not None
+    real_r1.sketch_geometry.confidence = 0.85
+
+    # Overlapping ghost (IoU > 0.70) missing value -> lower joint support even with higher raw conf.
+    ghost_r2 = ComponentNode(
+        id="R2",
+        type=ComponentType.RESISTOR,
+        refdes="R2",
+        sketch_geometry=SketchGeometry(
+            bbox=(104, 52, 164, 92), port_coords=[(104, 72), (164, 72)], confidence=0.90
+        ),
+        schematic_layout=SchematicPlacement(gx=0, gy=0),
+        pins=[PinBinding(slot="p0", net_id="N1"), PinBinding(slot="p1", net_id="0")],
+        params=ComponentParams(value_si=None),
+    )
+
+    ir = CircuitIR(
+        image_size=(240, 180),
+        components=[
+            _make_vdc("V1", "N1", "0", (10, 50, 40, 110), [(25, 50), (25, 110)]),
+            real_r1,
+            ghost_r2,
+            _make_gnd("G1", "0", (15, 120, 35, 140), (25, 120)),
+        ],
+        nets=[NetNode(id="0", is_ground=True), NetNode(id="N1")],
+    )
+    erc = StaticPhysicsErcValidator()
+    ctx = RefinementContext(analysis_mode=AnalysisMode.OP, erc_validator=erc)
+    refiner = PhysicsGuidedRefiner(
+        enable_r1_dangling_trace=False,
+        enable_r3_duplicate_prune=True,
+        r3_overlap_iou=0.45,
+    )
+    refined = refiner.refine(ir, context=ctx)
+    comp_ids = [c.id for c in refined.components]
+    assert "R1" in comp_ids
+    assert "R2" not in comp_ids
+    _, post_erc = erc.validate(refined, analysis_mode=AnalysisMode.OP)
+    assert post_erc.passed is True
+
+
+def test_r3_prunes_self_shorted_overlapping_ghost_even_when_erc_warning_only() -> None:
+    """R3 prunes a self-shorted passive ghost overlapping a healthy resistor (warning trigger)."""
+    real_r1 = _make_resistor("R1", "N1", "0", (100, 50, 160, 90), [(100, 70), (160, 70)], 1000.0)
+    ghost_r2 = _make_resistor("R2", "N1", "N1", (102, 50, 162, 90), [(102, 70), (162, 70)], 1000.0)
+    assert real_r1.sketch_geometry is not None and ghost_r2.sketch_geometry is not None
+    real_r1.sketch_geometry.confidence = 0.85
+    ghost_r2.sketch_geometry.confidence = 0.88
+
+    ir = CircuitIR(
+        image_size=(240, 180),
+        components=[
+            _make_vdc("V1", "N1", "0", (10, 50, 40, 110), [(25, 50), (25, 110)]),
+            real_r1,
+            ghost_r2,
+            _make_gnd("G1", "0", (15, 120, 35, 140), (25, 120)),
+        ],
+        nets=[NetNode(id="0", is_ground=True), NetNode(id="N1")],
+    )
+    erc = StaticPhysicsErcValidator()
+    # Passive self-short is warning-only, so initial ERC passes with a warning.
+    _, pre_erc = erc.validate(ir, analysis_mode=AnalysisMode.OP)
+    assert pre_erc.passed is True
+    assert any(d.code == "SELF_SHORTED_COMPONENT" for d in pre_erc.diagnostics)
+
+    ctx = RefinementContext(analysis_mode=AnalysisMode.OP, erc_validator=erc)
+    refiner = PhysicsGuidedRefiner(
+        enable_r1_dangling_trace=False,
+        enable_r3_duplicate_prune=True,
+        r3_overlap_iou=0.45,
+    )
+    refined = refiner.refine(ir, context=ctx)
+    comp_ids = [c.id for c in refined.components]
+    assert "R1" in comp_ids
+    assert "R2" not in comp_ids
+    _, post_erc = erc.validate(refined, analysis_mode=AnalysisMode.OP)
+    assert not any(d.code == "SELF_SHORTED_COMPONENT" for d in post_erc.diagnostics)
+
+
+def test_r3_prunes_duplicate_voltage_source_resolving_voltage_source_loop() -> None:
+    """R3 prunes a lower-support overlapping duplicate VDC causing VOLTAGE_SOURCE_LOOP."""
+    real_v1 = _make_vdc("V1", "N1", "0", (10, 50, 50, 110), [(30, 50), (30, 110)], dc_v=5.0)
+    ghost_v2 = _make_vdc("V2", "N1", "0", (12, 52, 52, 112), [(32, 52), (32, 112)], dc_v=5.0)
+    assert real_v1.sketch_geometry is not None and ghost_v2.sketch_geometry is not None
+    real_v1.sketch_geometry.confidence = 0.92
+    ghost_v2.sketch_geometry.confidence = 0.62
+
+    ir = CircuitIR(
+        image_size=(240, 180),
+        components=[
+            real_v1,
+            ghost_v2,
+            _make_resistor("R1", "N1", "0", (110, 50, 150, 110), [(130, 50), (130, 110)], 1000.0),
+            _make_gnd("G1", "0", (15, 120, 35, 140), (25, 120)),
+        ],
+        nets=[NetNode(id="0", is_ground=True), NetNode(id="N1")],
+    )
+    erc = StaticPhysicsErcValidator()
+    ctx = RefinementContext(analysis_mode=AnalysisMode.OP, erc_validator=erc)
+    refiner = PhysicsGuidedRefiner(
+        enable_r1_dangling_trace=False,
+        enable_r3_duplicate_prune=True,
+        r3_overlap_iou=0.45,
+    )
+    refined = refiner.refine(ir, context=ctx)
+    comp_ids = [c.id for c in refined.components]
+    assert "V1" in comp_ids
+    assert "V2" not in comp_ids
+    _, post_erc = erc.validate(refined, analysis_mode=AnalysisMode.OP)
+    assert post_erc.passed is True
+
+
+def test_r3_never_prunes_unsupported_symbol_even_when_overlapping_error() -> None:
+    """Refusal-safe invariant: R3 MUST NEVER prune an unsupported_symbol detection."""
+    real_r1 = _make_resistor("R1", "N1", "0", (100, 50, 160, 90), [(100, 70), (160, 70)], 1000.0)
+    real_r1.params.value_si = None  # Triggers MISSING_VALUE while overlapping unsupported_symbol
+    unsupported = ComponentNode(
+        id="U1",
+        type=ComponentType.UNSUPPORTED_SYMBOL,
+        refdes="U1",
+        sketch_geometry=SketchGeometry(bbox=(102, 52, 162, 92), port_coords=[], confidence=0.40),
+        schematic_layout=SchematicPlacement(gx=0, gy=0),
+        pins=[],
+    )
+
+    ir = CircuitIR(
+        image_size=(240, 180),
+        components=[
+            _make_vdc("V1", "N1", "0", (10, 50, 40, 110), [(25, 50), (25, 110)]),
+            real_r1,
+            unsupported,
+            _make_gnd("G1", "0", (15, 120, 35, 140), (25, 120)),
+        ],
+        nets=[NetNode(id="0", is_ground=True), NetNode(id="N1")],
+    )
+    erc = StaticPhysicsErcValidator()
+    ctx = RefinementContext(analysis_mode=AnalysisMode.OP, erc_validator=erc)
+    refiner = PhysicsGuidedRefiner(
+        enable_r1_dangling_trace=False,
+        enable_r3_duplicate_prune=True,
+        r3_overlap_iou=0.45,
+    )
+    refined = refiner.refine(ir, context=ctx)
+    comp_ids = [c.id for c in refined.components]
+    assert "U1" in comp_ids
+    assert "R1" in comp_ids
+    _, post_erc = erc.validate(refined, analysis_mode=AnalysisMode.OP)
+    assert post_erc.passed is False
+    assert any(d.code == "UNSUPPORTED_COMPONENT_TYPE" for d in post_erc.diagnostics)
+
+
+def test_r3_refuses_to_prune_without_trigger_error_or_below_iou_threshold() -> None:
+    """R3 does nothing when overlapping boxes have no trigger ERC error or IoU < threshold."""
+    # Case A: Overlapping healthy resistors (IoU > 0.70), NO trigger ERC error (only an
+    # unrelated MISSING_VALUE on a non-overlapping inductor L1).
+    r1 = _make_resistor("R1", "N1", "0", (100, 50, 160, 90), [(100, 70), (160, 70)], 1000.0)
+    r2 = _make_resistor("R2", "N1", "0", (104, 52, 164, 92), [(104, 72), (164, 72)], 2000.0)
+    # Case B: L1 has MISSING_VALUE but overlaps R1 with IoU = 0.0 (< 0.45).
+    l1 = _make_inductor("L1", "N1", "0", (180, 50, 220, 90), value_si=None)
+
+    ir = CircuitIR(
+        image_size=(260, 180),
+        components=[
+            _make_vdc("V1", "N1", "0", (10, 50, 40, 110), [(25, 50), (25, 110)]),
+            r1,
+            r2,
+            l1,
+            _make_gnd("G1", "0", (15, 120, 35, 140), (25, 120)),
+        ],
+        nets=[NetNode(id="0", is_ground=True), NetNode(id="N1")],
+    )
+    erc = StaticPhysicsErcValidator()
+    ctx = RefinementContext(analysis_mode=AnalysisMode.OP, erc_validator=erc)
+    refiner = PhysicsGuidedRefiner(
+        enable_r1_dangling_trace=False,
+        enable_r3_duplicate_prune=True,
+        r3_overlap_iou=0.45,
+    )
+    refined = refiner.refine(ir, context=ctx)
+    assert [c.id for c in refined.components] == ["V1", "R1", "R2", "L1", "G1"]
+
+
+def test_r3_never_prunes_both_boxes_in_overlapping_pair() -> None:
+    """When two overlapping boxes have identical error & support, exactly one survives."""
+    r1 = _make_resistor("R1", "N1", "0", (100, 50, 160, 90), [(100, 70), (160, 70)], 1000.0)
+    r2 = _make_resistor("R2", "N1", "0", (100, 50, 160, 90), [(100, 70), (160, 70)], 1000.0)
+    r1.params.value_si = None
+    r2.params.value_si = None
+
+    ir = CircuitIR(
+        image_size=(240, 180),
+        components=[
+            _make_vdc("V1", "N1", "0", (10, 50, 40, 110), [(25, 50), (25, 110)]),
+            r1,
+            r2,
+            _make_gnd("G1", "0", (15, 120, 35, 140), (25, 120)),
+        ],
+        nets=[NetNode(id="0", is_ground=True), NetNode(id="N1")],
+    )
+    erc = StaticPhysicsErcValidator()
+    ctx = RefinementContext(analysis_mode=AnalysisMode.OP, erc_validator=erc)
+    refiner = PhysicsGuidedRefiner(
+        enable_r1_dangling_trace=False,
+        enable_r3_duplicate_prune=True,
+        r3_overlap_iou=0.45,
+    )
+    refined = refiner.refine(ir, context=ctx)
+    remaining_resistors = [c.id for c in refined.components if c.type == ComponentType.RESISTOR]
+    assert len(remaining_resistors) == 1
+
+
+def test_pipeline_config_validates_r3_refiner_parameters() -> None:
+    cfg = PipelineConfig()
+    assert cfg.refiner_r3_duplicate_prune is False
+    assert cfg.refiner_r3_overlap_iou == pytest.approx(0.45)
+
+    with pytest.raises(ValueError):
+        PipelineConfig(refiner_r3_overlap_iou=1.2)
+    with pytest.raises(ValueError):
+        PipelineConfig(refiner_r3_overlap_iou=-0.1)
+
+
+def _make_capacitor(
+    comp_id: str,
+    p0_net: str | None,
+    p1_net: str | None,
+    bbox: tuple[float, float, float, float],
+    value_si: float = 1e-6,
+) -> ComponentNode:
+    return ComponentNode(
+        id=comp_id,
+        type=ComponentType.CAPACITOR,
+        refdes=comp_id,
+        sketch_geometry=SketchGeometry(bbox=bbox, port_coords=[], confidence=0.95),
+        schematic_layout=SchematicPlacement(gx=0, gy=0),
+        pins=[
+            PinBinding(slot="p0", net_id=p0_net),
+            PinBinding(slot="p1", net_id=p1_net),
+        ],
+        params=ComponentParams(value_si=value_si, display_value=f"{value_si:g}F"),
+    )
+
+
+def _build_r4_crossing_canvas(
+    *,
+    with_solder_dot: bool,
+    dot_radius: int = 6,
+    wire_half_w: int = 1,
+) -> tuple[np.ndarray, np.ndarray, tuple[float, float, float, float]]:
+    """Build a synthetic 160x200 crossing canvas centered at (100, 80) with cleared CC box."""
+    h, w = 160, 200
+    cx, cy = 100, 80
+    box = (float(cx - 12), float(cy - 12), float(cx + 12), float(cy + 12))
+
+    prob = np.full((h, w), 0.01, dtype=np.float32)
+    # Horizontal wire y=cy (net A) and vertical wire x=cx (net B).
+    prob[cy - wire_half_w : cy + wire_half_w + 1, 20:180] = 0.92
+    prob[20:140, cx - wire_half_w : cx + wire_half_w + 1] = 0.92
+    if with_solder_dot:
+        yy, xx = np.ogrid[:h, :w]
+        in_dot = (xx - cx) ** 2 + (yy - cy) ** 2 <= dot_radius**2
+        prob[in_dot] = 0.95
+
+    # Wire CC labels outside the cleared crossing box (matching WireCcTopologyBuilder).
+    cc_labels = np.zeros((h, w), dtype=np.int32)
+    cc_labels[cy - wire_half_w : cy + wire_half_w + 1, 20 : cx - 12] = 1
+    cc_labels[cy - wire_half_w : cy + wire_half_w + 1, cx + 12 : 180] = 2
+    cc_labels[20 : cy - 12, cx - wire_half_w : cx + wire_half_w + 1] = 3
+    cc_labels[cy + 12 : 140, cx - wire_half_w : cx + wire_half_w + 1] = 4
+    return prob, cc_labels, box
+
+
+def test_r4_merges_ambiguous_crossing_with_solder_dot_resolving_no_dc_path() -> None:
+    """R4 converts AMBIGUOUS_CROSSING -> junction when a clear solder dot resolves NO_DC_PATH."""
+    prob, cc_labels, cross_box = _build_r4_crossing_canvas(with_solder_dot=True, dot_radius=6)
+
+    # Floating capacitive island N2 (between C1 and C2) has NO_DC_PATH_TO_GROUND.
+    # Crossing at cross_box separates N2 (horizontal, CC 1/2) from ground "0" (vertical, CC 3/4)
+    # via resistor R1 on N3: merging N2 with N1 (DC-connected to ground via V1) resolves NO_DC_PATH.
+    ir = CircuitIR(
+        image_size=(200, 160),
+        components=[
+            _make_vdc("V1", "N1", "0", (10, 40, 30, 120), [(20, 40), (20, 120)], dc_v=5.0),
+            _make_capacitor("C1", "N1", "N2", (40, 40, 70, 60), value_si=1e-6),
+            _make_capacitor("C2", "N2", "0", (140, 40, 170, 60), value_si=1e-6),
+            _make_resistor("R1", "N3", "0", (140, 100, 170, 120), [(140, 110), (170, 110)], 1000.0),
+            _make_resistor("R2", "N1", "N3", (40, 100, 70, 120), [(40, 110), (70, 110)], 1000.0),
+            _make_gnd("G1", "0", (10, 125, 30, 145), (20, 125)),
+        ],
+        nets=[
+            NetNode(id="0", is_ground=True),
+            NetNode(id="N1"),
+            NetNode(id="N2"),
+            NetNode(id="N3"),
+        ],
+        diagnostics=[
+            ErcDiagnostic(
+                code="AMBIGUOUS_CROSSING",
+                severity="warning",
+                message="Unmarked 4-branch wire crossing at (100.0, 80.0).",
+                bbox=cross_box,
+            )
+        ],
+    )
+    erc = StaticPhysicsErcValidator()
+    _, pre_erc = erc.validate(ir, analysis_mode=AnalysisMode.OP)
+    assert pre_erc.passed is False
+    assert any(d.code == "NO_DC_PATH_TO_GROUND" for d in pre_erc.diagnostics)
+
+    ctx = RefinementContext(
+        unet_prob=prob,
+        wire_cc_labels=cc_labels,
+        cc_id_to_net_id={1: "N2", 2: "N2", 3: "N3", 4: "N3"},
+        analysis_mode=AnalysisMode.OP,
+        erc_validator=erc,
+    )
+    refiner = PhysicsGuidedRefiner(
+        enable_r1_dangling_trace=False,
+        enable_r4_crossing_recheck=True,
+        r4_dot_prob_threshold=0.70,
+        r4_dot_fill_ratio=0.55,
+    )
+    refined = refiner.refine(ir, context=ctx)
+    c1 = next(c for c in refined.components if c.id == "C1")
+    r1 = next(c for c in refined.components if c.id == "R1")
+    assert c1.pins[1].net_id == r1.pins[0].net_id
+    assert not any(d.code == "AMBIGUOUS_CROSSING" for d in refined.diagnostics)
+    _, post_erc = erc.validate(refined, analysis_mode=AnalysisMode.OP)
+    assert post_erc.passed is True
+
+
+def test_r4_refuses_merge_on_clean_thin_plus_crossover_zero_false_merges() -> None:
+    """Zero false merges: thin clean '+' intersection without solder dot MUST stay unmerged."""
+    prob, cc_labels, cross_box = _build_r4_crossing_canvas(with_solder_dot=False, wire_half_w=1)
+
+    ir = CircuitIR(
+        image_size=(200, 160),
+        components=[
+            _make_vdc("V1", "N1", "0", (10, 40, 30, 120), [(20, 40), (20, 120)], dc_v=5.0),
+            _make_capacitor("C1", "N1", "N2", (40, 40, 70, 60), value_si=1e-6),
+            _make_capacitor("C2", "N2", "0", (140, 40, 170, 60), value_si=1e-6),
+            _make_resistor("R1", "N3", "0", (140, 100, 170, 120), [(140, 110), (170, 110)], 1000.0),
+            _make_resistor("R2", "N1", "N3", (40, 100, 70, 120), [(40, 110), (70, 110)], 1000.0),
+            _make_gnd("G1", "0", (10, 125, 30, 145), (20, 125)),
+        ],
+        nets=[
+            NetNode(id="0", is_ground=True),
+            NetNode(id="N1"),
+            NetNode(id="N2"),
+            NetNode(id="N3"),
+        ],
+        diagnostics=[
+            ErcDiagnostic(
+                code="AMBIGUOUS_CROSSING",
+                severity="warning",
+                message="Unmarked 4-branch wire crossing at (100.0, 80.0).",
+                bbox=cross_box,
+            )
+        ],
+    )
+    erc = StaticPhysicsErcValidator()
+    ctx = RefinementContext(
+        unet_prob=prob,
+        wire_cc_labels=cc_labels,
+        cc_id_to_net_id={1: "N2", 2: "N2", 3: "N3", 4: "N3"},
+        analysis_mode=AnalysisMode.OP,
+        erc_validator=erc,
+    )
+    refiner = PhysicsGuidedRefiner(
+        enable_r1_dangling_trace=False,
+        enable_r4_crossing_recheck=True,
+        r4_dot_prob_threshold=0.70,
+        r4_dot_fill_ratio=0.55,
+    )
+    refined = refiner.refine(ir, context=ctx)
+    c1 = next(c for c in refined.components if c.id == "C1")
+    r1 = next(c for c in refined.components if c.id == "R1")
+    assert c1.pins[1].net_id == "N2"
+    assert r1.pins[0].net_id == "N3"
+    assert any(d.code == "AMBIGUOUS_CROSSING" for d in refined.diagnostics)
+
+
+def test_r4_refuses_merge_when_no_dc_path_or_vloop_error_is_absent() -> None:
+    """R4 does NOT merge even with a solder dot if neither NO_DC_PATH nor VLOOP is present."""
+    prob, cc_labels, cross_box = _build_r4_crossing_canvas(with_solder_dot=True, dot_radius=6)
+
+    # ERC fails only due to MISSING_VALUE on R2 (no NO_DC_PATH_TO_GROUND, no VOLTAGE_SOURCE_LOOP).
+    r2 = _make_resistor("R2", "N2", "0", (140, 100, 170, 120), [(140, 110), (170, 110)], 1000.0)
+    r2.params.value_si = None
+    ir = CircuitIR(
+        image_size=(200, 160),
+        components=[
+            _make_vdc("V1", "N1", "0", (10, 40, 30, 120), [(20, 40), (20, 120)], dc_v=5.0),
+            _make_resistor("R1", "N1", "N2", (40, 40, 70, 60), [(40, 50), (70, 50)], 1000.0),
+            r2,
+            _make_gnd("G1", "0", (10, 125, 30, 145), (20, 125)),
+        ],
+        nets=[NetNode(id="0", is_ground=True), NetNode(id="N1"), NetNode(id="N2")],
+        diagnostics=[
+            ErcDiagnostic(
+                code="AMBIGUOUS_CROSSING",
+                severity="warning",
+                message="Unmarked 4-branch wire crossing at (100.0, 80.0).",
+                bbox=cross_box,
+            )
+        ],
+    )
+    erc = StaticPhysicsErcValidator()
+    ctx = RefinementContext(
+        unet_prob=prob,
+        wire_cc_labels=cc_labels,
+        cc_id_to_net_id={1: "N1", 2: "N1", 3: "N2", 4: "N2"},
+        analysis_mode=AnalysisMode.OP,
+        erc_validator=erc,
+    )
+    refiner = PhysicsGuidedRefiner(
+        enable_r1_dangling_trace=False,
+        enable_r4_crossing_recheck=True,
+        r4_dot_prob_threshold=0.70,
+        r4_dot_fill_ratio=0.55,
+    )
+    refined = refiner.refine(ir, context=ctx)
+    r1 = next(c for c in refined.components if c.id == "R1")
+    assert r1.pins[0].net_id == "N1"
+    assert r1.pins[1].net_id == "N2"
+
+
+def test_r4_refuses_merge_if_it_would_introduce_voltage_source_loop() -> None:
+    """Physics safety: R4 refuses a solder-dot merge that would create a VOLTAGE_SOURCE_LOOP."""
+    prob, cc_labels, cross_box = _build_r4_crossing_canvas(with_solder_dot=True, dot_radius=6)
+
+    # V1 is across N1-0; V2 is across N2-0 (Wait: V2 gives N2 a DC path unless V2 is across N2-N3
+    # where N2 & N3 are isolated behind C1, C2).
+    # Setup:
+    # - V1 (N1 -> 0), V2 (N2 -> 0) wait -> if V2 is N2 -> N3 and N2, N3 are floating behind C1,
+    #   merging N2 with N1 AND having V2(N2 -> 0) creates parallel V1/V2 loop!
+    # Even simpler: V1(N1 -> 0), L1(N1 -> N2) wait L1 is DC-conductive.
+    # Use: V1(N1 -> 0), C1(N1 -> N2), C2(N2 -> 0) [so N2 has NO_DC_PATH_TO_GROUND],
+    # plus V2(N2 -> 0)? Wait V2 connects N2 to 0 (DC conductive!).
+    # Instead: V1(N1 -> 0), V2(N2 -> N3), C1(N1 -> N2), C2(N3 -> 0) -> BOTH N2 and N3 have
+    # NO_DC_PATH_TO_GROUND. Now add L1(N1 -> N3)?? No, L1 would ground N3.
+    # Add V1(N1 -> 0), V2(N2 -> 0) wait -> we need N2 floating AND merging N2<->N1 creates a VLOOP
+    # OR merging N3<->N1 creates a VLOOP while N2 is floating!
+    # YES:
+    # - N4 is floating behind C1(N1 -> N4) and C2(N4 -> 0) -> NO_DC_PATH_TO_GROUND on N4!
+    # - V1(N1 -> 0) and V2(N3 -> 0) with R_load(N3 -> 0) -> valid, NO loop yet.
+    # - Crossing is between N1 and N3! Merging N1 with N3 shorts V1 and V2 in parallel -> VLOOP!
+    ir = CircuitIR(
+        image_size=(200, 160),
+        components=[
+            _make_vdc("V1", "N1", "0", (10, 40, 30, 120), [(20, 40), (20, 120)], dc_v=5.0),
+            _make_vdc("V2", "N3", "0", (160, 40, 180, 120), [(170, 40), (170, 120)], dc_v=3.3),
+            _make_resistor("R1", "N3", "0", (130, 100, 155, 120), [(130, 110), (155, 110)], 1000.0),
+            _make_capacitor("C1", "N1", "N4", (40, 40, 70, 60), value_si=1e-6),
+            _make_capacitor("C2", "N4", "0", (80, 40, 110, 60), value_si=1e-6),
+            _make_gnd("G1", "0", (10, 125, 30, 145), (20, 125)),
+        ],
+        nets=[
+            NetNode(id="0", is_ground=True),
+            NetNode(id="N1"),
+            NetNode(id="N3"),
+            NetNode(id="N4"),
+        ],
+        diagnostics=[
+            ErcDiagnostic(
+                code="AMBIGUOUS_CROSSING",
+                severity="warning",
+                message="Unmarked 4-branch wire crossing at (100.0, 80.0).",
+                bbox=cross_box,
+            )
+        ],
+    )
+    erc = StaticPhysicsErcValidator()
+    _, pre_erc = erc.validate(ir, analysis_mode=AnalysisMode.OP)
+    assert any(d.code == "NO_DC_PATH_TO_GROUND" for d in pre_erc.diagnostics)
+    assert not any(d.code == "VOLTAGE_SOURCE_LOOP" for d in pre_erc.diagnostics)
+
+    ctx = RefinementContext(
+        unet_prob=prob,
+        wire_cc_labels=cc_labels,
+        cc_id_to_net_id={1: "N1", 2: "N1", 3: "N3", 4: "N3"},
+        analysis_mode=AnalysisMode.OP,
+        erc_validator=erc,
+    )
+    refiner = PhysicsGuidedRefiner(
+        enable_r1_dangling_trace=False,
+        enable_r4_crossing_recheck=True,
+        r4_dot_prob_threshold=0.70,
+        r4_dot_fill_ratio=0.55,
+    )
+    refined = refiner.refine(ir, context=ctx)
+    v1 = next(c for c in refined.components if c.id == "V1")
+    v2 = next(c for c in refined.components if c.id == "V2")
+    assert v1.pins[0].net_id == "N1"
+    assert v2.pins[0].net_id == "N3"
+    _, post_erc = erc.validate(refined, analysis_mode=AnalysisMode.OP)
+    assert not any(d.code == "VOLTAGE_SOURCE_LOOP" for d in post_erc.diagnostics)
+
+
+def test_pipeline_config_validates_r4_refiner_parameters() -> None:
+    cfg = PipelineConfig()
+    assert cfg.refiner_r4_crossing_recheck is False
+    assert cfg.refiner_r4_dot_prob_threshold == pytest.approx(0.70)
+    assert cfg.refiner_r4_dot_fill_ratio == pytest.approx(0.55)
+
+    with pytest.raises(ValueError):
+        PipelineConfig(refiner_r4_dot_prob_threshold=1.5)
+    with pytest.raises(ValueError):
+        PipelineConfig(refiner_r4_dot_fill_ratio=-0.2)
+
+
+def test_r4_refuses_merge_on_thick_plus_crossover_without_solder_dot() -> None:
+    """Even a 5px-thick '+' crossing without a circular solder-dot bulge MUST stay unmerged."""
+    prob, cc_labels, cross_box = _build_r4_crossing_canvas(with_solder_dot=False, wire_half_w=2)
+
+    ir = CircuitIR(
+        image_size=(200, 160),
+        components=[
+            _make_vdc("V1", "N1", "0", (10, 40, 30, 120), [(20, 40), (20, 120)], dc_v=5.0),
+            _make_capacitor("C1", "N1", "N2", (40, 40, 70, 60), value_si=1e-6),
+            _make_capacitor("C2", "N2", "0", (140, 40, 170, 60), value_si=1e-6),
+            _make_resistor("R1", "N3", "0", (140, 100, 170, 120), [(140, 110), (170, 110)], 1000.0),
+            _make_resistor("R2", "N1", "N3", (40, 100, 70, 120), [(40, 110), (70, 110)], 1000.0),
+            _make_gnd("G1", "0", (10, 125, 30, 145), (20, 125)),
+        ],
+        nets=[
+            NetNode(id="0", is_ground=True),
+            NetNode(id="N1"),
+            NetNode(id="N2"),
+            NetNode(id="N3"),
+        ],
+        diagnostics=[
+            ErcDiagnostic(
+                code="AMBIGUOUS_CROSSING",
+                severity="warning",
+                message="Unmarked 4-branch wire crossing at (100.0, 80.0).",
+                bbox=cross_box,
+            )
+        ],
+    )
+    erc = StaticPhysicsErcValidator()
+    ctx = RefinementContext(
+        unet_prob=prob,
+        wire_cc_labels=cc_labels,
+        cc_id_to_net_id={1: "N2", 2: "N2", 3: "N3", 4: "N3"},
+        analysis_mode=AnalysisMode.OP,
+        erc_validator=erc,
+    )
+    refiner = PhysicsGuidedRefiner(
+        enable_r1_dangling_trace=False,
+        enable_r4_crossing_recheck=True,
+        r4_dot_prob_threshold=0.70,
+        r4_dot_fill_ratio=0.55,
+    )
+    refined = refiner.refine(ir, context=ctx)
+    c1 = next(c for c in refined.components if c.id == "C1")
+    r1 = next(c for c in refined.components if c.id == "R1")
+    assert c1.pins[1].net_id == "N2"
+    assert r1.pins[0].net_id == "N3"
+
+
+def test_r4_supports_grayscale_ink_fallback_when_unet_prob_is_absent() -> None:
+    """When unet_prob is None (Classical IP mode), R4 falls back to dark-ink blob in gray_u8."""
+    prob, cc_labels, cross_box = _build_r4_crossing_canvas(with_solder_dot=True, dot_radius=6)
+    # Convert prob canvas to bright paper (240) with dark ink (30) strokes + solder dot.
+    gray_u8 = np.where(prob >= 0.5, 30, 240).astype(np.uint8)
+
+    ir = CircuitIR(
+        image_size=(200, 160),
+        components=[
+            _make_vdc("V1", "N1", "0", (10, 40, 30, 120), [(20, 40), (20, 120)], dc_v=5.0),
+            _make_capacitor("C1", "N1", "N2", (40, 40, 70, 60), value_si=1e-6),
+            _make_capacitor("C2", "N2", "0", (140, 40, 170, 60), value_si=1e-6),
+            _make_resistor("R1", "N3", "0", (140, 100, 170, 120), [(140, 110), (170, 110)], 1000.0),
+            _make_resistor("R2", "N1", "N3", (40, 100, 70, 120), [(40, 110), (70, 110)], 1000.0),
+            _make_gnd("G1", "0", (10, 125, 30, 145), (20, 125)),
+        ],
+        nets=[
+            NetNode(id="0", is_ground=True),
+            NetNode(id="N1"),
+            NetNode(id="N2"),
+            NetNode(id="N3"),
+        ],
+        diagnostics=[
+            ErcDiagnostic(
+                code="AMBIGUOUS_CROSSING",
+                severity="warning",
+                message="Unmarked 4-branch wire crossing at (100.0, 80.0).",
+                bbox=cross_box,
+            )
+        ],
+    )
+    erc = StaticPhysicsErcValidator()
+    ctx = RefinementContext(
+        unet_prob=None,
+        gray_u8=gray_u8,
+        wire_cc_labels=cc_labels,
+        cc_id_to_net_id={1: "N2", 2: "N2", 3: "N3", 4: "N3"},
+        analysis_mode=AnalysisMode.OP,
+        erc_validator=erc,
+    )
+    refiner = PhysicsGuidedRefiner(
+        enable_r1_dangling_trace=False,
+        enable_r4_crossing_recheck=True,
+        r4_dot_prob_threshold=0.70,
+        r4_dot_fill_ratio=0.55,
+    )
+    refined = refiner.refine(ir, context=ctx)
+    c1 = next(c for c in refined.components if c.id == "C1")
+    r1 = next(c for c in refined.components if c.id == "R1")
+    assert c1.pins[1].net_id == r1.pins[0].net_id
+    _, post_erc = erc.validate(refined, analysis_mode=AnalysisMode.OP)
+    assert post_erc.passed is True

@@ -49,6 +49,11 @@ class PipelineConfig(BaseModel):
     refiner_r2_conditioned_ocr: bool = False
     refiner_r2_beam_width: int = Field(default=15, ge=1)
     refiner_r2_grammar_bonus: float = Field(default=2.0, ge=0.0)
+    refiner_r3_duplicate_prune: bool = False
+    refiner_r3_overlap_iou: float = Field(default=0.45, ge=0.0, le=1.0)
+    refiner_r4_crossing_recheck: bool = False
+    refiner_r4_dot_prob_threshold: float = Field(default=0.70, ge=0.0, le=1.0)
+    refiner_r4_dot_fill_ratio: float = Field(default=0.55, ge=0.0, le=1.0)
 
     @classmethod
     def from_yaml(cls, path: Path) -> PipelineConfig:
