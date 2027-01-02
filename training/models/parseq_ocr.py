@@ -16,7 +16,9 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import random
+import time
 from collections import defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -646,14 +648,13 @@ class ParseqEngineeringModel(nn.Module):
         cloze_mask = self._build_cloze_mask_for_ctx(prev_tokens, dtype=queries.dtype)
         return self._run_decoder(self.token_dropout(queries), context, mem, attn_mask=cloze_mask)
 
-    def forward(
+    def forward_from_memory(
         self,
-        images: torch.Tensor,
+        memory: torch.Tensor,
         tgt_tokens: torch.Tensor | None = None,
         tgt_mask: torch.Tensor | None = None,
     ) -> torch.Tensor:
-        bsz = images.shape[0]
-        memory = self.encode(images)
+        bsz = memory.shape[0]
         queries = self.pos_queries.expand(bsz, -1, -1)
         bos_ctx = self._make_bos_context(bsz)
 
@@ -686,6 +687,16 @@ class ParseqEngineeringModel(nn.Module):
             logits = self._run_decoder(queries, context, memory, attn_mask=cloze_mask)
 
         return logits
+
+    def forward(
+        self,
+        images: torch.Tensor,
+        tgt_tokens: torch.Tensor | None = None,
+        tgt_mask: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        return self.forward_from_memory(
+            self.encode(images), tgt_tokens=tgt_tokens, tgt_mask=tgt_mask
+        )
 
 
 def load_baudm_parseq_state_dict(
@@ -1016,13 +1027,14 @@ def train_parseq_ocr(cfg: ParseqTrainConfig) -> Path:
         seed=cfg.seed,
     )
 
-    dl_workers = 2 if (device.type == "cuda" and not cfg.smoke) else 0
+    dl_workers = min(6, os.cpu_count() or 2) if (device.type == "cuda" and not cfg.smoke) else 0
     train_loader: DataLoader[tuple[torch.Tensor, torch.Tensor, str]] = DataLoader(
         train_ds,
         batch_size=min(cfg.batch_size, len(train_ds)),
         shuffle=True,
         num_workers=dl_workers,
         pin_memory=(device.type == "cuda"),
+        persistent_workers=(dl_workers > 0),
     )
     val_loader: DataLoader[tuple[torch.Tensor, torch.Tensor, str]] = DataLoader(
         val_ds,
@@ -1030,6 +1042,7 @@ def train_parseq_ocr(cfg: ParseqTrainConfig) -> Path:
         shuffle=False,
         num_workers=dl_workers,
         pin_memory=(device.type == "cuda"),
+        persistent_workers=(dl_workers > 0),
     )
 
     model = ParseqEngineeringModel(
@@ -1069,6 +1082,9 @@ def train_parseq_ocr(cfg: ParseqTrainConfig) -> Path:
     )
 
     use_amp = device.type == "cuda"
+    if use_amp:
+        torch.backends.cuda.matmul.allow_tf32 = True
+        torch.backends.cudnn.benchmark = True
     scaler = torch.amp.GradScaler("cuda", enabled=use_amp)
 
     best_score = float("inf")
@@ -1081,6 +1097,7 @@ def train_parseq_ocr(cfg: ParseqTrainConfig) -> Path:
     history: list[dict[str, Any]] = []
 
     for epoch in range(1, cfg.epochs + 1):
+        ep_t0 = time.perf_counter()
         model.train()
         running_loss = 0.0
         steps = 0
@@ -1092,12 +1109,16 @@ def train_parseq_ocr(cfg: ParseqTrainConfig) -> Path:
 
             optimizer.zero_grad(set_to_none=True)
             with torch.amp.autocast("cuda", enabled=use_amp):
-                logits_ctx_free = model(images)
-                logits_ar = model(images, tgt_tokens=targets, tgt_mask=tgt_mask)
+                # Share visual encoder memory across context-free, AR, and cloze passes.
+                memory = model.encode(images)
+                logits_ctx_free = model.forward_from_memory(memory)
+                logits_ar = model.forward_from_memory(
+                    memory, tgt_tokens=targets, tgt_mask=tgt_mask
+                )
                 loss_cf = criterion(logits_ctx_free.reshape(-1, vocab_size), targets.reshape(-1))
                 loss_ar = criterion(logits_ar.reshape(-1, vocab_size), targets.reshape(-1))
                 if cfg.refine_iters > 0:
-                    logits_cloze = model.forward_cloze_teacher(images, targets)
+                    logits_cloze = model.forward_cloze_teacher(images, targets, memory=memory)
                     loss_cloze = criterion(
                         logits_cloze.reshape(-1, vocab_size), targets.reshape(-1)
                     )
@@ -1117,6 +1138,18 @@ def train_parseq_ocr(cfg: ParseqTrainConfig) -> Path:
         train_loss = running_loss / max(1, steps)
         val_loss, val_cer, val_wer, per_ds = _evaluate_val_ocr(
             model, val_loader, criterion, charset, device, dataset_names=val_ds.dataset_names
+        )
+        ep_sec = time.perf_counter() - ep_t0
+        cghd_cer = per_ds.get("cghd", {}).get("cer")
+        dig_cer = per_ds.get("digitize_hcd", {}).get("cer")
+        cghd_s = f"{cghd_cer:.4f}" if isinstance(cghd_cer, float) else "n/a"
+        dig_s = f"{dig_cer:.4f}" if isinstance(dig_cer, float) else "n/a"
+        print(
+            f"[ep {epoch:02d}/{cfg.epochs:02d}] "
+            f"loss={train_loss:.4f} val_loss={val_loss:.4f} "
+            f"val_cer={val_cer:.4f} val_wer={val_wer:.4f} "
+            f"cghd={cghd_s} dig={dig_s} ({ep_sec:.1f}s)",
+            flush=True,
         )
         history.append(
             {

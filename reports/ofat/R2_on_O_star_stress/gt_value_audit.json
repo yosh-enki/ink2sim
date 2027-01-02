@@ -1,0 +1,521 @@
+{
+  "val_stress": {
+    "manifest": "data/processed/eval_manifests/val_stress.json",
+    "n_base_missing_samples": 15,
+    "base_missing_cases": [
+      {
+        "sample_id": "stress_val_0002_stress_ac_crossover_rlc",
+        "codes": [
+          "MISSING_VALUE",
+          "MISSING_VALUE"
+        ],
+        "unresolved_texts": [
+          {
+            "raw_text": "470\u00b5F",
+            "conf": 0.813
+          }
+        ],
+        "gt_texts": [
+          "V1",
+          "5V AC",
+          "R1",
+          "10k\u03a9",
+          "R3",
+          "220\u03a9",
+          "L1",
+          "47mH",
+          "R2",
+          "4.7k\u03a9",
+          "C1",
+          "10nF"
+        ]
+      },
+      {
+        "sample_id": "stress_val_0004_ac_rl_highpass",
+        "codes": [
+          "MISSING_VALUE"
+        ],
+        "unresolved_texts": [],
+        "gt_texts": [
+          "V1",
+          "10V AC",
+          "R1",
+          "330\u03a9",
+          "L1",
+          "4.7mH"
+        ]
+      },
+      {
+        "sample_id": "stress_val_0006_stress_ac_crossover_rlc",
+        "codes": [
+          "MISSING_VALUE"
+        ],
+        "unresolved_texts": [],
+        "gt_texts": [
+          "V1",
+          "2V AC",
+          "R1",
+          "220\u03a9",
+          "R3",
+          "1k\u03a9",
+          "L1",
+          "10mH",
+          "R2",
+          "1k\u03a9",
+          "C1",
+          "10nF"
+        ]
+      },
+      {
+        "sample_id": "stress_val_0030_stress_ac_crossover_rlc",
+        "codes": [
+          "MISSING_VALUE",
+          "MISSING_AC_STIMULUS"
+        ],
+        "unresolved_texts": [
+          {
+            "raw_text": "IVAC",
+            "conf": 0.98
+          }
+        ],
+        "gt_texts": [
+          "V1",
+          "1V AC",
+          "R1",
+          "220\u03a9",
+          "R3",
+          "2.2k\u03a9",
+          "L1",
+          "10mH",
+          "R2",
+          "10k\u03a9",
+          "C1",
+          "220nF"
+        ]
+      },
+      {
+        "sample_id": "stress_val_0035_stress_dc_dense_crossover",
+        "codes": [
+          "MISSING_VALUE"
+        ],
+        "unresolved_texts": [],
+        "gt_texts": [
+          "V1",
+          "9V",
+          "R1",
+          "220\u03a9",
+          "C1",
+          "220nF",
+          "R3",
+          "2.2k\u03a9",
+          "R2",
+          "470\u03a9",
+          "R4",
+          "220\u03a9"
+        ]
+      },
+      {
+        "sample_id": "stress_val_0038_stress_ac_crossover_rlc",
+        "codes": [
+          "MISSING_AC_STIMULUS"
+        ],
+        "unresolved_texts": [
+          {
+            "raw_text": "5V AC",
+            "conf": 0.999
+          },
+          {
+            "raw_text": "V1",
+            "conf": 0.962
+          }
+        ],
+        "gt_texts": [
+          "V1",
+          "5V AC",
+          "R1",
+          "2.2k\u03a9",
+          "R3",
+          "4.7k\u03a9",
+          "L1",
+          "4.7mH",
+          "R2",
+          "4.7k\u03a9",
+          "C1",
+          "10nF"
+        ]
+      },
+      {
+        "sample_id": "stress_val_0046_stress_ac_crossover_rlc",
+        "codes": [
+          "MISSING_VALUE"
+        ],
+        "unresolved_texts": [],
+        "gt_texts": [
+          "V1",
+          "2V AC",
+          "R1",
+          "1k\u03a9",
+          "R3",
+          "470\u03a9",
+          "L1",
+          "10mH",
+          "R2",
+          "4.7k\u03a9",
+          "C1",
+          "47nF"
+        ]
+      },
+      {
+        "sample_id": "stress_val_0056_ac_rl_highpass",
+        "codes": [
+          "MISSING_VALUE",
+          "MISSING_AC_STIMULUS"
+        ],
+        "unresolved_texts": [
+          {
+            "raw_text": "10V-AC",
+            "conf": 0.977
+          }
+        ],
+        "gt_texts": [
+          "V1",
+          "10V AC",
+          "R1",
+          "1k\u03a9",
+          "L1",
+          "100mH"
+        ]
+      },
+      {
+        "sample_id": "stress_val_0063_stress_dc_dense_crossover",
+        "codes": [
+          "MISSING_VALUE"
+        ],
+        "unresolved_texts": [],
+        "gt_texts": [
+          "V1",
+          "9V",
+          "R1",
+          "4.7k\u03a9",
+          "C1",
+          "47nF",
+          "R3",
+          "1k\u03a9",
+          "R2",
+          "220\u03a9",
+          "R4",
+          "1k\u03a9"
+        ]
+      },
+      {
+        "sample_id": "stress_val_0066_stress_ac_crossover_rlc",
+        "codes": [
+          "MISSING_VALUE"
+        ],
+        "unresolved_texts": [],
+        "gt_texts": [
+          "V1",
+          "1V AC",
+          "R1",
+          "470\u03a9",
+          "R3",
+          "1k\u03a9",
+          "L1",
+          "4.7mH",
+          "R2",
+          "10k\u03a9",
+          "C1",
+          "47nF"
+        ]
+      },
+      {
+        "sample_id": "stress_val_0072_ac_rl_highpass",
+        "codes": [
+          "MISSING_VALUE",
+          "MISSING_AC_STIMULUS"
+        ],
+        "unresolved_texts": [
+          {
+            "raw_text": "5V A",
+            "conf": 0.878
+          }
+        ],
+        "gt_texts": [
+          "V1",
+          "5V AC",
+          "R1",
+          "2.2k\u03a9",
+          "L1",
+          "100mH"
+        ]
+      },
+      {
+        "sample_id": "stress_val_0086_stress_ac_crossover_rlc",
+        "codes": [
+          "MISSING_VALUE",
+          "MISSING_AC_STIMULUS"
+        ],
+        "unresolved_texts": [
+          {
+            "raw_text": "IV AC",
+            "conf": 0.951
+          }
+        ],
+        "gt_texts": [
+          "V1",
+          "1V AC",
+          "R1",
+          "1k\u03a9",
+          "R3",
+          "4.7k\u03a9",
+          "L1",
+          "1mH",
+          "R2",
+          "220\u03a9",
+          "C1",
+          "100nF"
+        ]
+      },
+      {
+        "sample_id": "stress_val_0090_stress_ac_crossover_rlc",
+        "codes": [
+          "MISSING_AC_STIMULUS"
+        ],
+        "unresolved_texts": [
+          {
+            "raw_text": "1V AC",
+            "conf": 0.986
+          },
+          {
+            "raw_text": "V1",
+            "conf": 1.0
+          }
+        ],
+        "gt_texts": [
+          "V1",
+          "1V AC",
+          "R1",
+          "2.2k\u03a9",
+          "R3",
+          "10k\u03a9",
+          "L1",
+          "47mH",
+          "R2",
+          "1k\u03a9",
+          "C1",
+          "47nF"
+        ]
+      },
+      {
+        "sample_id": "stress_val_0093_ac_rlc_notch",
+        "codes": [
+          "MISSING_VALUE"
+        ],
+        "unresolved_texts": [],
+        "gt_texts": [
+          "V1",
+          "2V AC",
+          "L1",
+          "10mH",
+          "C1",
+          "22nF",
+          "R1",
+          "2.2k\u03a9"
+        ]
+      },
+      {
+        "sample_id": "stress_val_0094_stress_ac_crossover_rlc",
+        "codes": [
+          "MISSING_VALUE"
+        ],
+        "unresolved_texts": [],
+        "gt_texts": [
+          "V1",
+          "2V AC",
+          "R1",
+          "1k\u03a9",
+          "R3",
+          "10k\u03a9",
+          "L1",
+          "10mH",
+          "R2",
+          "4.7k\u03a9",
+          "C1",
+          "1\u00b5F"
+        ]
+      }
+    ],
+    "sweep": {
+      "bonus_1.2": {
+        "bonus": 1.2,
+        "beam_width": 15,
+        "n_interventions": 0,
+        "n_exact_match": 0,
+        "n_wrong_value_sub": 0,
+        "wrong_value_sub_rate": 0.0,
+        "erc_flips": {
+          "fail_to_pass": [],
+          "pass_to_fail": []
+        },
+        "l2_erc_pass": 0.6,
+        "l3_iso": 0.63,
+        "l4_ac": 0.56,
+        "l5_1pct": 0.55,
+        "l5_5pct": 0.55,
+        "interventions": []
+      },
+      "bonus_1.5": {
+        "bonus": 1.5,
+        "beam_width": 15,
+        "n_interventions": 1,
+        "n_exact_match": 0,
+        "n_wrong_value_sub": 1,
+        "wrong_value_sub_rate": 1.0,
+        "erc_flips": {
+          "fail_to_pass": [],
+          "pass_to_fail": []
+        },
+        "l2_erc_pass": 0.6,
+        "l3_iso": 0.63,
+        "l4_ac": 0.56,
+        "l5_1pct": 0.55,
+        "l5_5pct": 0.55,
+        "interventions": [
+          {
+            "sample_id": "stress_val_0002_stress_ac_crossover_rlc",
+            "comp_id": "L1",
+            "comp_type": "inductor",
+            "base_raw_ocr": null,
+            "r2_raw_ocr": "470\u00b5H",
+            "r2_display": "470\u00b5H",
+            "r2_conf": 0.7015,
+            "gt_refdes": "L1",
+            "gt_type": "inductor",
+            "gt_display": "47mH",
+            "match_iou": 0.07,
+            "exact_match": false,
+            "detail": "value_si pred=0.00047 vs gt=0.047",
+            "erc_base_pass": false,
+            "erc_r2_pass": false
+          }
+        ]
+      },
+      "bonus_2.0": {
+        "bonus": 2.0,
+        "beam_width": 15,
+        "n_interventions": 1,
+        "n_exact_match": 0,
+        "n_wrong_value_sub": 1,
+        "wrong_value_sub_rate": 1.0,
+        "erc_flips": {
+          "fail_to_pass": [],
+          "pass_to_fail": []
+        },
+        "l2_erc_pass": 0.6,
+        "l3_iso": 0.63,
+        "l4_ac": 0.56,
+        "l5_1pct": 0.55,
+        "l5_5pct": 0.55,
+        "interventions": [
+          {
+            "sample_id": "stress_val_0002_stress_ac_crossover_rlc",
+            "comp_id": "L1",
+            "comp_type": "inductor",
+            "base_raw_ocr": null,
+            "r2_raw_ocr": "470\u00b5H",
+            "r2_display": "470\u00b5H",
+            "r2_conf": 0.7015,
+            "gt_refdes": "L1",
+            "gt_type": "inductor",
+            "gt_display": "47mH",
+            "match_iou": 0.07,
+            "exact_match": false,
+            "detail": "value_si pred=0.00047 vs gt=0.047",
+            "erc_base_pass": false,
+            "erc_r2_pass": false
+          }
+        ]
+      },
+      "bonus_2.5": {
+        "bonus": 2.5,
+        "beam_width": 15,
+        "n_interventions": 2,
+        "n_exact_match": 1,
+        "n_wrong_value_sub": 1,
+        "wrong_value_sub_rate": 0.5,
+        "erc_flips": {
+          "fail_to_pass": [
+            "stress_val_0056_ac_rl_highpass"
+          ],
+          "pass_to_fail": []
+        },
+        "l2_erc_pass": 0.61,
+        "l3_iso": 0.63,
+        "l4_ac": 0.5733333333333334,
+        "l5_1pct": 0.56,
+        "l5_5pct": 0.56,
+        "interventions": [
+          {
+            "sample_id": "stress_val_0002_stress_ac_crossover_rlc",
+            "comp_id": "L1",
+            "comp_type": "inductor",
+            "base_raw_ocr": null,
+            "r2_raw_ocr": "470\u00b5H",
+            "r2_display": "470\u00b5H",
+            "r2_conf": 0.7015,
+            "gt_refdes": "L1",
+            "gt_type": "inductor",
+            "gt_display": "47mH",
+            "match_iou": 0.07,
+            "exact_match": false,
+            "detail": "value_si pred=0.00047 vs gt=0.047",
+            "erc_base_pass": false,
+            "erc_r2_pass": false
+          },
+          {
+            "sample_id": "stress_val_0056_ac_rl_highpass",
+            "comp_id": "V1",
+            "comp_type": "vac",
+            "base_raw_ocr": null,
+            "r2_raw_ocr": "10V AC",
+            "r2_display": "10V AC",
+            "r2_conf": 0.8459,
+            "gt_refdes": "V1",
+            "gt_type": "vac",
+            "gt_display": "10V AC",
+            "match_iou": 0.049,
+            "exact_match": true,
+            "detail": "ac_mag pred=10.0 vs gt=10.0; dc pred=None vs gt=0.0; f pred=None vs gt=None (dc=None is electrically 0.0V DC offset)",
+            "erc_base_pass": false,
+            "erc_r2_pass": true
+          }
+        ]
+      }
+    }
+  },
+  "val": {
+    "manifest": "data/processed/eval_manifests/val.json",
+    "n_base_missing_samples": 0,
+    "base_missing_cases": [],
+    "sweep": {
+      "bonus_2.0": {
+        "bonus": 2.0,
+        "beam_width": 15,
+        "n_interventions": 0,
+        "n_exact_match": 0,
+        "n_wrong_value_sub": 0,
+        "wrong_value_sub_rate": 0.0,
+        "erc_flips": {
+          "fail_to_pass": [],
+          "pass_to_fail": []
+        },
+        "l2_erc_pass": 0.99,
+        "l3_iso": 0.99,
+        "l4_ac": 0.99,
+        "l5_1pct": 0.99,
+        "l5_5pct": 0.99,
+        "interventions": []
+      }
+    }
+  }
+}

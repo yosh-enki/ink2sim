@@ -1,0 +1,381 @@
+{
+  "exp_id": "O4",
+  "track": "O",
+  "parent_anchor": "O1",
+  "single_factor_changed": "static 2-pass NAR -> 1-step Cloze Refinement in ONNX (refine_iters=1)",
+  "timestamp_utc": "2027-01-02T09:33:36.798819+00:00",
+  "checkpoint_path": "/content/drive/MyDrive/ink2sim/track_o_runs/O4/parseq_ocr_best.pt",
+  "onnx_path": "/content/drive/MyDrive/ink2sim/track_o_runs/O4/o4_parseq_ocr.onnx",
+  "config": {
+    "str_preset": "parseq",
+    "crop_pad_mode": "stretch",
+    "aug_profile": "basic",
+    "refine_iters": 1,
+    "epochs": 15,
+    "batch_size": 128,
+    "lr": 0.0005,
+    "encoder_lr_scale": 0.1,
+    "warmup_epochs": 2,
+    "weight_decay": 0.01,
+    "select_best_by": "val_cer",
+    "extra_train_jsonls": [],
+    "seed": 42
+  },
+  "train_summary": {
+    "best_epoch": 7,
+    "best_val_loss": 0.4731785217602477,
+    "best_val_cer": 0.10162332284247143,
+    "train_samples": 75449,
+    "val_samples": 22797
+  },
+  "parity": {
+    "max_abs_diff": 1.2874603271484375e-05,
+    "mean_abs_diff": 1.9718144992084214e-06,
+    "tolerance": 0.0001,
+    "passed": true,
+    "input_shape": [
+      2,
+      3,
+      32,
+      128
+    ],
+    "output_shape": [
+      2,
+      24,
+      77
+    ]
+  },
+  "eval_greedy": {
+    "onnx_path": "/content/drive/MyDrive/ink2sim/track_o_runs/O4/o4_parseq_ocr.onnx",
+    "active_providers": [
+      "CUDAExecutionProvider",
+      "CPUExecutionProvider"
+    ],
+    "crop_pad_mode": "stretch",
+    "decode_mode": "greedy",
+    "overall": {
+      "count": 23747,
+      "cer": 0.09918024088714385,
+      "wer": 0.1791384174843138,
+      "exact_match": 0.8208615825156862,
+      "short_count": 17136,
+      "short_cer": 0.06629959056896795,
+      "short_wer": 0.11753034547152194
+    },
+    "per_dataset": {
+      "cghd": {
+        "count": 20311,
+        "cer": 0.10359654160781087,
+        "wer": 0.17527448180788735,
+        "exact_match": 0.8247255181921127,
+        "short_count": 14893,
+        "short_cer": 0.06272149782681377,
+        "short_wer": 0.10602296380850064
+      },
+      "digitize_hcd": {
+        "count": 1786,
+        "cer": 0.12034134447927551,
+        "wer": 0.33090705487122063,
+        "exact_match": 0.6690929451287794,
+        "short_count": 1295,
+        "short_cer": 0.12246645732229518,
+        "short_wer": 0.3027027027027027
+      },
+      "synthetic_degraded": {
+        "count": 700,
+        "cer": 0.0,
+        "wer": 0.0,
+        "exact_match": 1.0,
+        "short_count": 380,
+        "short_cer": 0.0,
+        "short_wer": 0.0
+      },
+      "synthetic_stress": {
+        "count": 950,
+        "cer": 0.03804347826086957,
+        "wer": 0.10842105263157895,
+        "exact_match": 0.891578947368421,
+        "short_count": 568,
+        "short_cer": 0.03547854785478548,
+        "short_wer": 0.07570422535211267
+      }
+    },
+    "latency_ms_total": 16287.586734999422,
+    "latency_ms_per_crop": 0.6858797631279497,
+    "latency_ms_per_10_crops": 6.858797631279497,
+    "sample_errors": [
+      {
+        "dataset": "cghd",
+        "ref": "Latching Push Button High Side Toggle Switch Used in the Mosaic Handheld",
+        "pred": "Gpignnvossoouoliillnn e",
+        "conf": 0.5598,
+        "edits": 62
+      },
+      {
+        "dataset": "cghd",
+        "ref": "Latching Push Button High Side Toggle Switch Used in the Mosaic Handheld",
+        "pred": "Spggngvol tsuppplieenae",
+        "conf": 0.5797,
+        "edits": 61
+      },
+      {
+        "dataset": "cghd",
+        "ref": "Latching Push Button High Side Toggle Switch Used in the Mosaic Handheld",
+        "pred": "uaensnoosssalauiyye aae",
+        "conf": 0.4266,
+        "edits": 61
+      },
+      {
+        "dataset": "cghd",
+        "ref": "Latching Push Button High Side Toggle Switch Used in the Mosaic Handheld",
+        "pred": "Suiglllsss a pggssennag",
+        "conf": 0.5035,
+        "edits": 61
+      },
+      {
+        "dataset": "cghd",
+        "ref": "Latching Push Button High Side Toggle Switch Used in the Mosaic Handheld",
+        "pred": "Simgle ss taai peiRg aa",
+        "conf": 0.5756,
+        "edits": 60
+      },
+      {
+        "dataset": "cghd",
+        "ref": "Latching Push Button High Side Toggle Switch Used in the Mosaic Handheld",
+        "pred": "Spny uous ts plpy te au",
+        "conf": 0.5617,
+        "edits": 60
+      },
+      {
+        "dataset": "cghd",
+        "ref": "Latching Push Button High Side Toggle Switch Used in the Mosaic Handheld",
+        "pred": "Liig nool rsupplyyeinne",
+        "conf": 0.5873,
+        "edits": 59
+      },
+      {
+        "dataset": "cghd",
+        "ref": "Latching Push Button High Side Toggle Switch Used in the Mosaic Handheld",
+        "pred": "Thettrsil  s rplt ev ae",
+        "conf": 0.437,
+        "edits": 58
+      },
+      {
+        "dataset": "cghd",
+        "ref": "AUTOMATIC BATTERY CHARGER",
+        "pred": "Rrnunng BrrreGGeuagg",
+        "conf": 0.6174,
+        "edits": 23
+      },
+      {
+        "dataset": "cghd",
+        "ref": "Noise = 40nVp-p 0.1Hz to 10Hz",
+        "pred": "NE555 eottreut      1F2",
+        "conf": 0.509,
+        "edits": 23
+      },
+      {
+        "dataset": "cghd",
+        "ref": "AUTOMATIC BATTERY CHARGER",
+        "pred": "Runnnungg Berr GG aegg",
+        "conf": 0.707,
+        "edits": 22
+      },
+      {
+        "dataset": "cghd",
+        "ref": "AUTOMATIC BATTERY CHARGER",
+        "pred": "Rlnnnung BBTETRN  eNeR",
+        "conf": 0.6228,
+        "edits": 19
+      },
+      {
+        "dataset": "cghd",
+        "ref": "AUTOMATIC BATTERY CHARGER",
+        "pred": "RAuANTTIC Bate  GIN",
+        "conf": 0.6836,
+        "edits": 18
+      },
+      {
+        "dataset": "cghd",
+        "ref": "1/2 IRF 7319PbF NMOS FET",
+        "pred": "K211RFB39PPBF-IMMIRRREE",
+        "conf": 0.563,
+        "edits": 17
+      },
+      {
+        "dataset": "cghd",
+        "ref": "www bioroids.com.ar",
+        "pred": "velem  cottse  comoooo",
+        "conf": 0.5174,
+        "edits": 17
+      }
+    ]
+  },
+  "eval_grammar_beam": {
+    "onnx_path": "/content/drive/MyDrive/ink2sim/track_o_runs/O4/o4_parseq_ocr.onnx",
+    "active_providers": [
+      "CUDAExecutionProvider",
+      "CPUExecutionProvider"
+    ],
+    "crop_pad_mode": "stretch",
+    "decode_mode": "grammar_beam",
+    "overall": {
+      "count": 23747,
+      "cer": 0.09959144691462832,
+      "wer": 0.1772855518591822,
+      "exact_match": 0.8227144481408177,
+      "short_count": 17136,
+      "short_cer": 0.06463362981787378,
+      "short_wer": 0.11502100840336134
+    },
+    "per_dataset": {
+      "cghd": {
+        "count": 20311,
+        "cer": 0.10437266193750679,
+        "wer": 0.17389591846782532,
+        "exact_match": 0.8261040815321747,
+        "short_count": 14893,
+        "short_cer": 0.06115011701771983,
+        "short_wer": 0.10380715772510575
+      },
+      "digitize_hcd": {
+        "count": 1786,
+        "cer": 0.1198188784395681,
+        "wer": 0.32978723404255317,
+        "exact_match": 0.6702127659574468,
+        "short_count": 1295,
+        "short_cer": 0.1213245789323437,
+        "short_wer": 0.30115830115830117
+      },
+      "synthetic_degraded": {
+        "count": 700,
+        "cer": 0.0,
+        "wer": 0.0,
+        "exact_match": 1.0,
+        "short_count": 380,
+        "short_cer": 0.0,
+        "short_wer": 0.0
+      },
+      "synthetic_stress": {
+        "count": 950,
+        "cer": 0.03260869565217391,
+        "wer": 0.09368421052631579,
+        "exact_match": 0.9063157894736842,
+        "short_count": 568,
+        "short_cer": 0.028877887788778877,
+        "short_wer": 0.061619718309859156
+      }
+    },
+    "latency_ms_total": 16431.00858700018,
+    "latency_ms_per_crop": 0.6919193408430614,
+    "latency_ms_per_10_crops": 6.919193408430614,
+    "sample_errors": [
+      {
+        "dataset": "cghd",
+        "ref": "Latching Push Button High Side Toggle Switch Used in the Mosaic Handheld",
+        "pred": "Gpignnvossoouoliillnn e",
+        "conf": 0.5598,
+        "edits": 62
+      },
+      {
+        "dataset": "cghd",
+        "ref": "Latching Push Button High Side Toggle Switch Used in the Mosaic Handheld",
+        "pred": "Spggngvol tsuppplieenae",
+        "conf": 0.5797,
+        "edits": 61
+      },
+      {
+        "dataset": "cghd",
+        "ref": "Latching Push Button High Side Toggle Switch Used in the Mosaic Handheld",
+        "pred": "uaensnoosssalauiyye aae",
+        "conf": 0.4266,
+        "edits": 61
+      },
+      {
+        "dataset": "cghd",
+        "ref": "Latching Push Button High Side Toggle Switch Used in the Mosaic Handheld",
+        "pred": "Suiglllsss a pggssennag",
+        "conf": 0.5035,
+        "edits": 61
+      },
+      {
+        "dataset": "cghd",
+        "ref": "Latching Push Button High Side Toggle Switch Used in the Mosaic Handheld",
+        "pred": "Simgle ss taai peiRg aa",
+        "conf": 0.5756,
+        "edits": 60
+      },
+      {
+        "dataset": "cghd",
+        "ref": "Latching Push Button High Side Toggle Switch Used in the Mosaic Handheld",
+        "pred": "Spny uous ts plpy te au",
+        "conf": 0.5617,
+        "edits": 60
+      },
+      {
+        "dataset": "cghd",
+        "ref": "Latching Push Button High Side Toggle Switch Used in the Mosaic Handheld",
+        "pred": "Liig nool rsupplyyeinne",
+        "conf": 0.5873,
+        "edits": 59
+      },
+      {
+        "dataset": "cghd",
+        "ref": "Latching Push Button High Side Toggle Switch Used in the Mosaic Handheld",
+        "pred": "Thettrsil  s rplt ev ae",
+        "conf": 0.437,
+        "edits": 58
+      },
+      {
+        "dataset": "cghd",
+        "ref": "AUTOMATIC BATTERY CHARGER",
+        "pred": "Rrnunng BrrreGGeuagg",
+        "conf": 0.6174,
+        "edits": 23
+      },
+      {
+        "dataset": "cghd",
+        "ref": "Noise = 40nVp-p 0.1Hz to 10Hz",
+        "pred": "NE555 eottreut      1F2",
+        "conf": 0.509,
+        "edits": 23
+      },
+      {
+        "dataset": "cghd",
+        "ref": "AUTOMATIC BATTERY CHARGER",
+        "pred": "Runnnungg Berr GG aegg",
+        "conf": 0.707,
+        "edits": 22
+      },
+      {
+        "dataset": "cghd",
+        "ref": "1/2 IRF 7319PbF PMOS FET",
+        "pred": "KL1RFFF1",
+        "conf": 0.5066,
+        "edits": 20
+      },
+      {
+        "dataset": "cghd",
+        "ref": "1/2 IRF 7319PbF NMOS FET",
+        "pred": "7/11RRF73",
+        "conf": 0.6591,
+        "edits": 19
+      },
+      {
+        "dataset": "cghd",
+        "ref": "AUTOMATIC BATTERY CHARGER",
+        "pred": "Rlnnnung BBTETRN  eNeR",
+        "conf": 0.6228,
+        "edits": 19
+      },
+      {
+        "dataset": "cghd",
+        "ref": "1/2 IRF 7319PbF NMOS FET",
+        "pred": "16. 1RFF799",
+        "conf": 0.5377,
+        "edits": 18
+      }
+    ]
+  },
+  "decision": "PROMOTE"
+}

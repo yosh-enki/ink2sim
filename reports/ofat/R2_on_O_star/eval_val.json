@@ -1,0 +1,49 @@
+{
+  "manifest_path": "data/processed/eval_manifests/val.json",
+  "n_total_samples": 100,
+  "use_oracle_perception": false,
+  "levels_requested": [
+    1,
+    2,
+    3,
+    4,
+    5
+  ],
+  "caveats": [],
+  "level1_perception": {
+    "n_evaluated": 100,
+    "map50": 0.99686355598029,
+    "map50_95": 0.9362772040237543,
+    "mean_port_oks": 0.9824109736542924,
+    "mean_port_l2_px": 0.4598375170779697,
+    "mean_wire_iou": 0.9740405084763952,
+    "cer": 0.002193944712593243,
+    "wer": 0.0025
+  },
+  "level2_erc": {
+    "n_evaluated": 100,
+    "pass_rate": 0.99,
+    "zero_dangling_rate": 0.99,
+    "dc_path_valid_rate": 1.0,
+    "ground_valid_rate": 1.0,
+    "unsupported_refusal_precision": null
+  },
+  "level3_topology": {
+    "n_evaluated": 100,
+    "bipartite_isomorphism_rate": 0.99,
+    "mean_terminal_pair_f1": 0.9957142857142857,
+    "mean_edit_count": 0.03,
+    "mean_ned": 0.004285714285714285
+  },
+  "level4_executability": {
+    "n_evaluated": 100,
+    "overall_rate": 0.99,
+    "op_rate": 0.99,
+    "ac_rate": 0.99
+  },
+  "level5_functional": {
+    "n_evaluated": 100,
+    "tol_1pct_rate": 0.99,
+    "tol_5pct_rate": 0.99
+  }
+}
