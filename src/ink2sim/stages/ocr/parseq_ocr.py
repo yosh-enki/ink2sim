@@ -11,10 +11,14 @@ import cv2
 import numpy as np
 
 from ink2sim.domain.ir import TextDetection
+from ink2sim.domain.registry import ComponentType
 from ink2sim.ports.stages import NormalizedImage, OcrResult, RawDetection
 from ink2sim.runtime.manifest import ENGINEERING_CHARSET
 from ink2sim.runtime.onnx_session import DevicePreference, create_onnx_session
-from ink2sim.stages.association.grammar import score_engineering_grammar
+from ink2sim.stages.association.grammar import (
+    score_component_conditioned_grammar,
+    score_engineering_grammar,
+)
 
 OcrDecodeMode = Literal["greedy", "grammar_beam"]
 
@@ -115,6 +119,8 @@ def decode_parseq_logits_grammar_beam(
     *,
     beam_width: int = 5,
     grammar_bonus: float = 2.0,
+    component_hint: ComponentType | None = None,
+    require_ac: bool = False,
 ) -> list[tuple[str, float]]:
     """Decode ``[B, T, V]`` PARSeq logits via top-K beam search + engineering grammar reranking.
 
@@ -233,7 +239,14 @@ def decode_parseq_logits_grammar_beam(
         best_conf = 0.0
         best_key: tuple[float, float] | None = None
         for text, (cum_lp, mean_p) in top_candidates:
-            g_score = score_engineering_grammar(text) if text.strip() else 0.0
+            if not text.strip():
+                g_score = 0.0
+            elif component_hint is not None:
+                g_score = score_component_conditioned_grammar(
+                    text, component_hint, require_ac=require_ac
+                )
+            else:
+                g_score = score_engineering_grammar(text)
             total_score = cum_lp + bonus * g_score
             cand_key = (total_score, cum_lp)
             if best_key is None or cand_key > best_key:
@@ -402,7 +415,7 @@ class ParseqOcrAdapter:
                 candidate_det_indices.append(det_idx)
 
         if not candidate_tensors:
-            return OcrResult(texts=[])
+            return OcrResult(texts=[], charset=self.charset)
 
         batch = np.ascontiguousarray(np.stack(candidate_tensors, axis=0), dtype=np.float32)
         outputs = self._session.run(None, {self._input_name: batch})
@@ -426,7 +439,13 @@ class ParseqOcrAdapter:
         else:
             decoded = decode_parseq_logits(logits, self.charset, eos_id=0)
         best_by_det: dict[int, tuple[str, float]] = {}
-        for det_idx, (raw_text, conf) in zip(candidate_det_indices, decoded, strict=True):
+        logits_by_det: dict[int, list[np.ndarray]] = {}
+        for cand_idx, (det_idx, (raw_text, conf)) in enumerate(
+            zip(candidate_det_indices, decoded, strict=True)
+        ):
+            logits_by_det.setdefault(det_idx, []).append(
+                np.ascontiguousarray(logits[cand_idx], dtype=np.float32)
+            )
             cleaned = raw_text.strip()
             if not cleaned:
                 continue
@@ -434,12 +453,21 @@ class ParseqOcrAdapter:
             if prev is None or conf > prev[1]:
                 best_by_det[det_idx] = (cleaned, conf)
 
-        texts = [
-            TextDetection(
-                raw_text=text,
-                bbox=valid_bboxes[det_idx],
-                confidence=float(conf),
+        texts: list[TextDetection] = []
+        logits_by_text_idx: dict[int, list[np.ndarray]] = {}
+        for det_idx, (text, conf) in sorted(best_by_det.items()):
+            text_idx = len(texts)
+            texts.append(
+                TextDetection(
+                    raw_text=text,
+                    bbox=valid_bboxes[det_idx],
+                    confidence=float(conf),
+                )
             )
-            for det_idx, (text, conf) in sorted(best_by_det.items())
-        ]
-        return OcrResult(texts=texts)
+            if det_idx in logits_by_det:
+                logits_by_text_idx[text_idx] = logits_by_det[det_idx]
+        return OcrResult(
+            texts=texts,
+            logits_by_text_idx=logits_by_text_idx,
+            charset=self.charset,
+        )

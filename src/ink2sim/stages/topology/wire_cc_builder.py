@@ -1044,6 +1044,10 @@ class WireCcTopologyBuilder:
         self.bridge_radius_px = float(bridge_radius_px)
         self.scale_adaptive = scale_adaptive
         self.use_crossover_keypoints = use_crossover_keypoints
+        self.last_cc_labels: np.ndarray | None = None
+        self.last_cc_id_to_net_id: dict[int, str] = {}
+        self.last_blocked_mask: np.ndarray | None = None
+        self.last_pin_coords: dict[tuple[str, str], tuple[float, float]] = {}
 
     def build(
         self,
@@ -1308,6 +1312,70 @@ class WireCcTopologyBuilder:
             diagnostics=diagnostics,
         )
         ir = snap_sketch_to_schematic_grid(ir)
+
+        # Record read-only topology evidence for Track R physics-guided refinement.
+        cc_id_to_net_id: dict[int, str] = {}
+        for cid in range(1, num_labels):
+            root = uf.find(cid)
+            nid = root_to_net_id.get(root)
+            if nid is not None:
+                cc_id_to_net_id[cid] = nid
+
+        blocked_mask = np.zeros((height, width), dtype=bool)
+        for det in component_dets:
+            x1, y1, x2, y2 = det.bbox
+            bw = max(0.0, abs(x2 - x1))
+            bh = max(0.0, abs(y2 - y1))
+            min_x, max_x = min(x1, x2), max(x1, x2)
+            min_y, max_y = min(y1, y2), max(y1, y2)
+            ix1, iy1, ix2, iy2 = _clip_box(
+                (
+                    min_x + _BOX_INSET_RATIO * bw,
+                    min_y + _BOX_INSET_RATIO * bh,
+                    max_x - _BOX_INSET_RATIO * bw,
+                    max_y - _BOX_INSET_RATIO * bh,
+                ),
+                width,
+                height,
+            )
+            if ix2 > ix1 and iy2 > iy1:
+                blocked_mask[iy1:iy2, ix1:ix2] = True
+        port_clear = np.zeros((height, width), dtype=np.uint8)
+        for det in component_dets:
+            spec = REGISTRY[det.type]
+            if len(spec.pin_slots) == 0:
+                continue
+            visible_ports, _ = _extract_ports_for_detection(det, len(spec.pin_slots))
+            for px, py in visible_ports:
+                cx, cy = int(round(px)), int(round(py))
+                if 0 <= cx < width and 0 <= cy < height:
+                    cv2.circle(port_clear, (cx, cy), eff_preserve_r, 1, thickness=-1)
+        blocked_mask &= port_clear == 0
+        if self.crossing_mode != "off":
+            for box in all_crossover_boxes:
+                bx1, by1, bx2, by2 = _clip_box(box, width, height)
+                if bx2 > bx1 and by2 > by1:
+                    blocked_mask[by1:by2, bx1:bx2] = True
+
+        pin_coords: dict[tuple[str, str], tuple[float, float]] = {}
+        for comp, det in zip(components, component_dets, strict=True):
+            spec = REGISTRY[det.type]
+            if not spec.pin_slots:
+                continue
+            fallback_pts = _infer_fallback_ports(det.bbox, len(spec.pin_slots))
+            for pin_idx, slot in enumerate(spec.pin_slots):
+                if pin_idx < len(det.keypoints):
+                    kx, ky, _ = det.keypoints[pin_idx]
+                    if math.isfinite(kx) and math.isfinite(ky):
+                        pin_coords[(comp.id, slot)] = (float(kx), float(ky))
+                        continue
+                if pin_idx < len(fallback_pts):
+                    pin_coords[(comp.id, slot)] = fallback_pts[pin_idx]
+
+        self.last_cc_labels = np.ascontiguousarray(cc_labels, dtype=np.int32)
+        self.last_cc_id_to_net_id = cc_id_to_net_id
+        self.last_blocked_mask = blocked_mask
+        self.last_pin_coords = pin_coords
 
         xray_maps = _render_xray_maps(
             suppressed=suppressed,

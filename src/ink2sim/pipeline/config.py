@@ -43,6 +43,12 @@ class PipelineConfig(BaseModel):
     ocr_decode_mode: OcrDecodeMode = "grammar_beam"
     ocr_beam_width: int = Field(default=5, ge=1)
     ocr_grammar_bonus: float = Field(default=2.0, ge=0.0)
+    refiner_r1_dangling_trace: bool = True
+    refiner_r1_tau_path: float = Field(default=0.10, ge=0.0, le=1.0)
+    refiner_r1_max_radius_px: int = Field(default=80, ge=1)
+    refiner_r2_conditioned_ocr: bool = False
+    refiner_r2_beam_width: int = Field(default=15, ge=1)
+    refiner_r2_grammar_bonus: float = Field(default=2.0, ge=0.0)
 
     @classmethod
     def from_yaml(cls, path: Path) -> PipelineConfig:

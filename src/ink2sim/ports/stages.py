@@ -36,18 +36,40 @@ class NormalizedImage:
 
 @dataclass
 class WireMaskResult:
-    """Binary wire segmentation mask, skeleton, and optional IP/DL X-Ray steps."""
+    """Binary wire segmentation mask, skeleton, optional prob map, and IP/DL X-Ray steps."""
 
     binary_mask: np.ndarray
     skeleton: np.ndarray
     xray_steps: dict[str, np.ndarray] = field(default_factory=dict)
+    prob_map: np.ndarray | None = None
 
 
 @dataclass
 class OcrResult:
-    """Recognized text strings produced from detected text regions."""
+    """Recognized text strings and optional raw logit matrices produced from text regions."""
 
     texts: list[TextDetection]
+    logits_by_text_idx: dict[int, list[np.ndarray]] = field(default_factory=dict)
+    charset: tuple[str, ...] = ()
+
+
+@dataclass
+class RefinementContext:
+    """Read-only perception evidence passed to physics-guided ERC-in-the-loop refiners."""
+
+    unet_prob: np.ndarray | None = None
+    wire_cc_labels: np.ndarray | None = None
+    cc_id_to_net_id: dict[int, str] = field(default_factory=dict)
+    blocked_mask: np.ndarray | None = None
+    pin_coords: dict[tuple[str, str], tuple[float, float]] = field(default_factory=dict)
+    detections: list[RawDetection] = field(default_factory=list)
+    ocr_logits_by_bbox: dict[tuple[float, float, float, float], list[np.ndarray]] = field(
+        default_factory=dict
+    )
+    ocr_charset: tuple[str, ...] = ()
+    analysis_mode: AnalysisMode = AnalysisMode.OP
+    bleed_floating_ac: bool = False
+    erc_validator: ErcValidatorPort | None = None
 
 
 @runtime_checkable
@@ -112,9 +134,13 @@ class AssociatorPort(Protocol):
 
 @runtime_checkable
 class RefinerPort(Protocol):
-    """Optional post-association refinement stage (e.g., future local VLM gatekeeper)."""
+    """Optional post-association refinement stage (e.g., physics-guided ERC-in-the-loop)."""
 
-    def refine(self, circuit_ir: CircuitIR) -> CircuitIR: ...
+    def refine(
+        self,
+        circuit_ir: CircuitIR,
+        context: RefinementContext | None = None,
+    ) -> CircuitIR: ...
 
 
 @runtime_checkable

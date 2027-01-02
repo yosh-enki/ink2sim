@@ -30,6 +30,7 @@ from ink2sim.ports.stages import (
     ErcValidatorPort,
     OcrPort,
     PreprocessorPort,
+    RefinementContext,
     RefinerPort,
     SimulatorPort,
     TopologyBuilderPort,
@@ -39,6 +40,7 @@ from ink2sim.stages.association.grammar import parse_engineering_label
 from ink2sim.stages.association.hungarian_associator import HungarianAssociator
 from ink2sim.stages.preprocess.normalizer import ImageNormalizer
 from ink2sim.stages.refine.noop_refiner import NoOpRefiner
+from ink2sim.stages.refine.physics_refiner import PhysicsGuidedRefiner
 from ink2sim.stages.spice.erc import StaticPhysicsErcValidator
 from ink2sim.stages.spice.ngspice_runner import NgspiceRunner
 from ink2sim.stages.topology.wire_cc_builder import CrossingMode, WireCcTopologyBuilder
@@ -85,6 +87,19 @@ def _apply_text_to_component(comp: ComponentNode, txt: TextDetection) -> bool:
         comp.params.ocr_confidence = max(0.0, min(1.0, txt.confidence - parsed.confidence_penalty))
 
     return True
+
+
+def _build_refiner(cfg: PipelineConfig) -> RefinerPort:
+    if cfg.refiner_r1_dangling_trace or cfg.refiner_r2_conditioned_ocr:
+        return PhysicsGuidedRefiner(
+            enable_r1_dangling_trace=cfg.refiner_r1_dangling_trace,
+            r1_tau_path=cfg.refiner_r1_tau_path,
+            r1_max_radius_px=cfg.refiner_r1_max_radius_px,
+            enable_r2_conditioned_ocr=cfg.refiner_r2_conditioned_ocr,
+            r2_beam_width=cfg.refiner_r2_beam_width,
+            r2_grammar_bonus=cfg.refiner_r2_grammar_bonus,
+        )
+    return NoOpRefiner()
 
 
 class PipelineOrchestrator:
@@ -150,7 +165,7 @@ class PipelineOrchestrator:
                 scale_alpha=cfg.assoc_scale_alpha,
                 scale_mode=cfg.assoc_scale_mode,
             ),
-            refiner=NoOpRefiner(),
+            refiner=_build_refiner(cfg),
             erc_validator=erc_validator,
             simulator=NgspiceRunner(timeout_s=cfg.ngspice_timeout_s, erc_validator=erc_validator),
             config=cfg,
@@ -263,7 +278,7 @@ class PipelineOrchestrator:
                 scale_alpha=cfg.assoc_scale_alpha,
                 scale_mode=cfg.assoc_scale_mode,
             ),
-            refiner=NoOpRefiner(),
+            refiner=_build_refiner(cfg),
             erc_validator=erc_validator,
             simulator=NgspiceRunner(timeout_s=cfg.ngspice_timeout_s, erc_validator=erc_validator),
             config=cfg,
@@ -394,8 +409,39 @@ class PipelineOrchestrator:
         ir.unresolved_texts = kept_unresolved
         timings_ms["associate"] = _elapsed_ms(t0)
 
+        effective_bleed = (
+            self.config.bleed_floating_ac if bleed_floating_ac is None else bleed_floating_ac
+        )
         t0 = time.perf_counter()
-        ir = self.refiner.refine(ir)
+        if isinstance(self.refiner, NoOpRefiner):
+            ir = self.refiner.refine(ir)
+        else:
+            unet_prob = wire_res.prob_map
+            if unet_prob is None and "unet_prob" in wire_res.xray_steps:
+                unet_prob = wire_res.xray_steps["unet_prob"].astype(np.float32) / np.float32(255.0)
+            ocr_logits_by_bbox: dict[tuple[float, float, float, float], list[np.ndarray]] = {}
+            for t_idx, txt in enumerate(ocr_res.texts):
+                if t_idx in ocr_res.logits_by_text_idx:
+                    ocr_logits_by_bbox[txt.bbox] = ocr_res.logits_by_text_idx[t_idx]
+            refine_ctx = RefinementContext(
+                unet_prob=unet_prob,
+                wire_cc_labels=getattr(self.topology_builder, "last_cc_labels", None),
+                cc_id_to_net_id=dict(
+                    getattr(self.topology_builder, "last_cc_id_to_net_id", {})
+                ),
+                blocked_mask=getattr(self.topology_builder, "last_blocked_mask", None),
+                pin_coords=dict(getattr(self.topology_builder, "last_pin_coords", {})),
+                detections=detections,
+                ocr_logits_by_bbox=ocr_logits_by_bbox,
+                ocr_charset=ocr_res.charset,
+                analysis_mode=analysis_mode,
+                bleed_floating_ac=effective_bleed,
+                erc_validator=self.erc_validator,
+            )
+            try:
+                ir = self.refiner.refine(ir, context=refine_ctx)
+            except TypeError:
+                ir = self.refiner.refine(ir)
         timings_ms["refine"] = _elapsed_ms(t0)
 
         t0 = time.perf_counter()
@@ -403,9 +449,6 @@ class PipelineOrchestrator:
         ir = autoroute_manhattan_nets(ir)
         timings_ms["layout"] = _elapsed_ms(t0)
 
-        effective_bleed = (
-            self.config.bleed_floating_ac if bleed_floating_ac is None else bleed_floating_ac
-        )
         t0 = time.perf_counter()
         ir, erc_report = self.erc_validator.validate(
             ir,

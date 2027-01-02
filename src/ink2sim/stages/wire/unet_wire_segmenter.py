@@ -266,4 +266,5 @@ class UnetWireSegmenter:
             binary_mask=binary_mask,
             skeleton=skeleton,
             xray_steps=xray_steps,
+            prob_map=prob_map,
         )

@@ -8,10 +8,11 @@ standalone RefDes (``R1``, ``C2``, ``L1``, ``V1``, ``Vs``, ``I1``), and combined
 
 from __future__ import annotations
 
+import math
 import re
 from dataclasses import dataclass
 
-from ink2sim.domain.registry import ComponentType
+from ink2sim.domain.registry import REGISTRY, ComponentType
 
 _SI_MULTIPLIERS: dict[str, float] = {
     "p": 1e-12,
@@ -351,6 +352,70 @@ def score_engineering_grammar(
     )
     if parsed.refdes is None and not has_value:
         return 0.0
+    if parsed.confidence_penalty <= 0.0:
+        return 1.0
+    return max(0.0, 1.0 - parsed.confidence_penalty)
+
+
+_OHM_UNIT_ALIASES: frozenset[str] = frozenset({"Ω", "ohm", "R"})
+_PASSIVE_VALUE_TYPES: frozenset[ComponentType] = frozenset(
+    {ComponentType.RESISTOR, ComponentType.INDUCTOR, ComponentType.CAPACITOR}
+)
+_AC_SOURCE_VALUE_TYPES: frozenset[ComponentType] = frozenset(
+    {ComponentType.VAC, ComponentType.IAC}
+)
+_DC_SOURCE_VALUE_TYPES: frozenset[ComponentType] = frozenset(
+    {ComponentType.VDC, ComponentType.IDC}
+)
+
+
+def score_component_conditioned_grammar(
+    raw_text: str,
+    component_type: ComponentType,
+    *,
+    require_ac: bool = False,
+) -> float:
+    """Return a strict value-grammar score in ``[0.0, 1.0]`` conditioned on ``component_type``.
+
+    Unlike unconditioned ``score_engineering_grammar``, this rejects standalone RefDes labels,
+    incompatible units (e.g., ``F`` on an inductor), bare unitless numbers on non-resistors,
+    and DC-only labels when ``require_ac=True`` or for AC source types.
+    """
+    spec = REGISTRY[component_type]
+    if not spec.v1_simulatable or spec.spice_prefix is None:
+        return 0.0
+
+    parsed = parse_engineering_label(raw_text, component_hint=component_type)
+
+    if parsed.refdes is not None and parsed.refdes[0].upper() != spec.spice_prefix.upper():
+        return 0.0
+
+    if parsed.unit is None:
+        if component_type != ComponentType.RESISTOR:
+            return 0.0
+    else:
+        if parsed.unit == "ohm":
+            unit_ok = any(a in _OHM_UNIT_ALIASES for a in spec.allowed_units)
+        else:
+            unit_ok = parsed.unit in spec.allowed_units
+        if not unit_ok:
+            return 0.0
+
+    if component_type in _PASSIVE_VALUE_TYPES:
+        val = parsed.value_si
+        if val is None or not math.isfinite(val) or val <= 0.0:
+            return 0.0
+    elif component_type in _AC_SOURCE_VALUE_TYPES or require_ac:
+        ac_val = parsed.ac_mag_si
+        if ac_val is None or not math.isfinite(ac_val) or ac_val <= 0.0:
+            return 0.0
+    elif component_type in _DC_SOURCE_VALUE_TYPES:
+        dc_val = parsed.dc_value_si
+        if dc_val is None or not math.isfinite(dc_val):
+            return 0.0
+    else:
+        return 0.0
+
     if parsed.confidence_penalty <= 0.0:
         return 1.0
     return max(0.0, 1.0 - parsed.confidence_penalty)

@@ -15,3 +15,6 @@ wire_low_threshold: 0.25
 ocr_decode_mode: grammar_beam
 ocr_beam_width: 5
 ocr_grammar_bonus: 2.0
+refiner_r1_dangling_trace: true
+refiner_r1_tau_path: 0.10
+refiner_r1_max_radius_px: 80

@@ -1,0 +1,49 @@
+{
+  "manifest_path": "data/processed/eval_manifests/val_stress.json",
+  "n_total_samples": 100,
+  "use_oracle_perception": false,
+  "levels_requested": [
+    1,
+    2,
+    3,
+    4,
+    5
+  ],
+  "caveats": [],
+  "level1_perception": {
+    "n_evaluated": 100,
+    "map50": 0.9277173966935268,
+    "map50_95": 0.7744296811543449,
+    "mean_port_oks": 0.8948640908659597,
+    "mean_port_l2_px": 1.3028641252930064,
+    "mean_wire_iou": 0.5790740582949871,
+    "cer": 0.12601902173913043,
+    "wer": 0.24682926829268292
+  },
+  "level2_erc": {
+    "n_evaluated": 100,
+    "pass_rate": 0.47,
+    "zero_dangling_rate": 0.67,
+    "dc_path_valid_rate": 0.95,
+    "ground_valid_rate": 1.0,
+    "unsupported_refusal_precision": null
+  },
+  "level3_topology": {
+    "n_evaluated": 100,
+    "bipartite_isomorphism_rate": 0.63,
+    "mean_terminal_pair_f1": 0.9057424853408894,
+    "mean_edit_count": 2.18,
+    "mean_ned": 0.09425751465911063
+  },
+  "level4_executability": {
+    "n_evaluated": 100,
+    "overall_rate": 0.47,
+    "op_rate": 0.47,
+    "ac_rate": 0.4
+  },
+  "level5_functional": {
+    "n_evaluated": 100,
+    "tol_1pct_rate": 0.2,
+    "tol_5pct_rate": 0.2
+  }
+}
